@@ -1897,7 +1897,54 @@ export class SerialTerminal {
 		this.writeRaw('I\r');
 		await this.waitForIdle(300, 3000);
 
-		this.writeRaw(hexLines.map(line => line + '\r').join(''));
+		// Writing the whole file in one blast overruns the CCP's console
+		// input buffer well before ED can keep up echoing each line back -
+		// past a certain point (observed as early as record 6 of ~70) bytes
+		// get silently dropped, splicing fragments of later lines into
+		// earlier ones and corrupting everything from there on (LOAD then
+		// fails with "INVALID HEX DIGIT" on the resulting .HEX). Pacing one
+		// record at a time, waiting for its echo to go quiet before sending
+		// the next, keeps this never more than a line ahead of what the
+		// device has actually consumed - the record count here means
+		// hundreds of these waits, so the idle window is kept short.
+		//
+		// Pacing alone turned out not to be sufficient proof against the
+		// overrun on its own (still observed corrupting records this way),
+		// so each record's echo is now actually checked rather than trusted:
+		// ED echoes back what it received prefixed with a line number
+		// ("   6:  :100150…"), so the sent record's exact text must appear
+		// somewhere in the response since the last write. If it doesn't,
+		// this record - or an earlier byte feeding into it - was dropped or
+		// scrambled on the wire, and every record after it in the file the
+		// old blind-pacing version would have gone on to insert would have
+		// been corrupted right along with it, just like the whole-file
+		// blast. There's no safe way to retry in place: ED's insert-mode
+		// buffering has already diverged from what this code thinks it
+		// sent, so resending the same line risks appending it after
+		// whatever garbage is already mid-line rather than replacing it.
+		// Bailing out immediately - same as the "E never returned" failure
+		// below - and leaving it to the caller's fallback to the next
+		// install method is the only response that doesn't risk quietly
+		// shipping a corrupted REMOTCCP.COM.
+		for (let i = 0; i < hexLines.length; i++) {
+			const line = hexLines[i];
+			const start = this.inputBuffer.length;
+			this.writeRaw(line + '\r');
+			await this.waitForIdle(300, 3000);
+			const echoed = this.inputBuffer.slice(start);
+			if (!echoed.includes(line)) {
+				this._onActivity.fire(
+					`Remote CCP install via ED failed: record ${i + 1}/${hexLines.length} wasn't echoed back correctly (console input overrun) - leaving ${hexFileName} in place for inspection`
+				);
+				// Best-effort: get ED out of insert mode so it stops treating
+				// whatever the next install method sends as more text to
+				// insert - not a full recovery, just reducing collateral
+				// damage from the corrupted session this leaves behind.
+				this.writeRaw(Buffer.from([0x1a]));
+				await this.waitForIdle(500, 3000);
+				return false;
+			}
+		}
 		// A line starting with Ctrl-Z ends ED's insert mode.
 		this.writeRaw(Buffer.from([0x1a]));
 		// Still inside ED (Ctrl-Z returns to its own "*" command mode, not
