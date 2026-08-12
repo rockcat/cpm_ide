@@ -5,8 +5,10 @@ import {
   CTRL_FIN,
   CTRL_NAK,
   CTRL_RDY,
+  makeTraceLogger,
   openSerial,
   SerialSession,
+  WAKEUP_SIG,
   WIN_SIZE,
   sleep
 } from "./protocol.js";
@@ -19,9 +21,12 @@ type RecvResult =
 
 export async function recvSession(
   portName: string,
+  files: string[],
   baud: number,
   outputDir: string,
-  debug: boolean
+  debug: boolean,
+  generic_cpm: boolean,
+  trace?: string
 ): Promise<void> {
   console.log("SLIDE v0.2 - Serial Line Inter-Device Exchange");
   console.log(`  Port:   ${portName} @ ${baud} baud`);
@@ -30,7 +35,17 @@ export async function recvSession(
   console.log("");
 
   await fs.mkdir(outputDir, { recursive: true });
-  const session = await openSerial(portName, baud, debug);
+  if (trace) {
+    console.log(`  Trace:  ${trace}`);
+  }
+  const session = await openSerial(portName, baud, debug, trace ? makeTraceLogger(trace) : undefined);
+
+  if (generic_cpm && files.length > 0) {
+    const filelist = files.join(" ");
+    console.log("Sending command to Z80... SLIDECPM S " + filelist);
+    await session.writeBytes(new Uint8Array(`SLIDECPM S ${filelist}\n`.split("").map((c) => c.charCodeAt(0))));
+
+  }
 
   try {
     await handshakeAsReceiver(session, debug);
@@ -68,6 +83,14 @@ export async function recvSession(
     console.log("");
     console.log(`OK ${fileCount} file(s) received, ${totalBytes} bytes in ${elapsed.toFixed(1)}s`);
   } finally {
+    // On a protocol error the Z80 side is often still mid-transmission (e.g.
+    // a debug dump queued up behind the frame that just failed) - closing
+    // the port immediately cuts the trace off mid-line. Give trailing bytes
+    // a beat to arrive and get traced before tearing the port down; only
+    // worth the wait when there's a trace to complete.
+    if (trace) {
+      await sleep(1000);
+    }
     await session.close();
   }
 }
@@ -76,6 +99,27 @@ async function handshakeAsReceiver(session: SerialSession, debug: boolean): Prom
   process.stdout.write("Waiting for Z80 sender (start SLIDE S <file> on Z80 now)... ");
 
   const deadline = Date.now() + 60000;
+
+  let matchLen = 0;
+  while (matchLen < WAKEUP_SIG.length) {
+    if (Date.now() >= deadline) {
+      throw new Error("Timeout waiting for Z80 wakeup signature");
+    }
+    const remaining = Math.max(1, deadline - Date.now());
+    const b = await session.readByteTimeout(Math.min(remaining, 2000));
+    if (typeof b !== "number") {
+      continue;
+    }
+    if (b === WAKEUP_SIG[matchLen]) {
+      matchLen += 1;
+    } else {
+      matchLen = b === WAKEUP_SIG[0] ? 1 : 0;
+    }
+  }
+  if (debug) {
+    console.error("DEBUG got wakeup signature");
+  }
+
   while (Date.now() < deadline) {
     try {
       const ctrl = await session.recvControl(2000);
@@ -110,7 +154,7 @@ async function recvOneFile(
   let filesize: number;
 
   try {
-    const frame = await session.recvFrame(30000);
+    const frame = await session.recvFrame(30000, debug);
     if (frame.kind === "fin") {
       return { kind: "fin" };
     }
@@ -125,14 +169,17 @@ async function recvOneFile(
     const parsed = parseHeader(frame.payload);
     filename = parsed.filename;
     filesize = parsed.filesize;
-  } catch {
+  } catch (err) {
+    if (debug) {
+      console.error(`DEBUG header receive failed: ${(err as Error).message}`);
+    }
     return { kind: "error" };
   }
 
+  await session.sendControl(CTRL_ACK, 0);
+
   const filepath = path.join(outputDir, filename);
   console.log(`  ${filename} - ${filesize} bytes`);
-
-  await session.sendControl(CTRL_ACK, 0);
 
   let expectedSeq = 1;
   const receivedData: number[] = [];
@@ -141,7 +188,7 @@ async function recvOneFile(
 
   while (true) {
     try {
-      const frame = await session.recvFrame(10000);
+      const frame = await session.recvFrame(10000, debug);
 
       if (frame.kind === "fin") {
         return { kind: "error" };
@@ -179,7 +226,10 @@ async function recvOneFile(
         const shown = Math.min(receivedData.length, filesize);
         console.error(`DEBUG frame seq=${frame.seq} len=${frame.payload.length} total=${shown}`);
       }
-    } catch {
+    } catch (err) {
+      if (debug) {
+        console.error(`DEBUG frame receive failed: ${(err as Error).message}`);
+      }
       retries += 1;
       if (retries >= maxRetries) {
         return { kind: "error" };

@@ -6,26 +6,29 @@ export type SendOptions = {
   files: string[];
   baud?: number;
   debug?: boolean;
+  generic_cpm?: boolean;
 };
 
 export type RecvOptions = {
   port: string;
+  files?: string[];
   outputDir?: string;
   baud?: number;
   debug?: boolean;
+  generic_cpm?: boolean;
 };
 
 export async function send(options: SendOptions): Promise<void> {
   const baud = options.baud ?? 19200;
   const debug = options.debug ?? false;
-  await sendSession(options.port, options.files, baud, debug);
+  await sendSession(options.port, options.files, baud, debug, options.generic_cpm ?? false);
 }
 
 export async function recv(options: RecvOptions): Promise<void> {
   const baud = options.baud ?? 19200;
   const debug = options.debug ?? false;
   const outputDir = options.outputDir ?? ".";
-  await recvSession(options.port, baud, outputDir, debug);
+  await recvSession(options.port, options.files ?? [], baud, outputDir, debug, options.generic_cpm ?? false);
 }
 
 export { sendSession, recvSession };

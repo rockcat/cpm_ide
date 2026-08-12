@@ -236,6 +236,18 @@ export class SerialTerminalPanel {
 			}),
 			this.serialTerminal.onActivity(text => {
 				this._panel?.webview.postMessage({ command: 'activity', text });
+			}),
+			this.serialTerminal.transferQueue.onDidChange(() => {
+				const active = this.serialTerminal.transferQueue.all.find(i => i.status === 'active');
+				this._panel?.webview.postMessage({
+					command: 'transferProgress',
+					transfer: active && {
+						fileName: active.fileName,
+						direction: active.direction,
+						bytesTransferred: active.bytesTransferred,
+						totalBytes: active.totalBytes,
+					},
+				});
 			})
 		);
 

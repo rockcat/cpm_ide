@@ -5,7 +5,7 @@ import { applyInitialSettings, wireControlListeners, getInitialPort } from './te
 import { initFontPicker } from './term/fontPicker.js';
 import {
   appendActivity, setConnected, setBusy,
-  getIsConnected, getIsBusy,
+  getIsConnected, getIsBusy, updateTransferProgress,
 } from './term/connectionUi.js';
 
 function playWebviewBeep() {
@@ -361,6 +361,9 @@ function playWebviewBeep() {
           break;
         case 'busy':
           setBusy(msg.busy);
+          break;
+        case 'transferProgress':
+          updateTransferProgress(msg.transfer);
           break;
         case 'focusTerminal':
           // Sent when a DDT Step Over/Go starts actually running the

@@ -7,18 +7,22 @@ import {
   CTRL_FIN,
   CTRL_RDY,
   FRAME_SIZE,
+  makeTraceLogger,
   openSerial,
   SerialSession,
   WIN_SIZE,
   sleep
 } from "./protocol.js";
 import { TransferCancelledError } from "../transferQueue.js";
+import type { TraceFn } from "./protocol.js";
 
 export async function sendSession(
   portName: string,
   files: string[],
   baud: number,
-  debug: boolean
+  debug: boolean,
+  generic_cpm: boolean,
+  trace?: string
 ): Promise<void> {
   console.log("SLIDE v0.2 - Serial Line Inter-Device Exchange");
   console.log(`  Port:  ${portName} @ ${baud} baud`);
@@ -26,9 +30,18 @@ export async function sendSession(
   console.log(`  Files: ${files.length}`);
   console.log("");
 
-  const session = await openSerial(portName, baud);
+  for (const f of files) {
+    await fs.access(f);
+  }
+
+  if (trace) {
+    console.log(`  Trace: ${trace}`);
+  }
+  const traceFn = trace ? makeTraceLogger(trace) : undefined;
+
+  const session = await openSerial(portName, baud, debug, traceFn);
   try {
-    await sendFiles(session, files, debug);
+    await sendFiles(session, files, debug, generic_cpm);
   } finally {
     await session.close();
   }
@@ -38,12 +51,15 @@ export async function sendSession(
  * Core send logic, independent of how `session` was obtained - used by the
  * standalone CLI (via sendSession(), which opens its own port above) and by
  * the VS Code extension (which builds a session directly from the
- * terminal's already-open shared connection).
+ * terminal's already-open shared connection). Tracing is a property of
+ * `session` itself (wired up when it was constructed), not a concern of
+ * sendFiles.
  */
 export async function sendFiles(
   session: SerialSession,
   files: string[],
   debug: boolean,
+  generic_cpm: boolean,
   onProgress?: (bytesTransferred: number) => void,
   isCancelled?: () => boolean
 ): Promise<void> {
@@ -51,37 +67,48 @@ export async function sendFiles(
     await fs.access(f);
   }
 
-  await handshakeAsSender(session, debug);
-
-  const start = Date.now();
-  let totalBytes = 0;
-
-  for (let i = 0; i < files.length; i += 1) {
-    const filename = files[i];
-    console.log(`\n-- File ${i + 1}/${files.length}: ${filename} --`);
-    const bytesBeforeThisFile = totalBytes;
-    totalBytes += await sendOneFile(
-      session,
-      filename,
-      debug,
-      (bytesInFile) => onProgress?.(bytesBeforeThisFile + bytesInFile),
-      isCancelled
-    );
-  }
-
-  if (debug) {
-    console.error("DEBUG sending FIN");
-  }
-  await session.sendControl(CTRL_FIN);
   try {
-    await session.recvControl(5000);
-  } catch {
-    // best effort
-  }
+    if (generic_cpm) {
+      console.log("Sending SLIDECPM R command to Z80...");
+      await session.writeBytes(new Uint8Array("SLIDECPM R\n".split("").map((c) => c.charCodeAt(0))));
+    }
 
-  const elapsed = (Date.now() - start) / 1000;
-  console.log("");
-  console.log(`OK ${files.length} file(s) sent, ${totalBytes} bytes in ${elapsed.toFixed(1)}s`);
+    console.log("Starting handshake...");
+
+    await handshakeAsSender(session, debug);
+
+    const start = Date.now();
+    let totalBytes = 0;
+
+    for (let i = 0; i < files.length; i += 1) {
+      const filename = files[i];
+      console.log(`\n-- File ${i + 1}/${files.length}: ${filename} --`);
+      const bytesBeforeThisFile = totalBytes;
+      totalBytes += await sendOneFile(
+        session,
+        filename,
+        debug,
+        (bytesInFile) => onProgress?.(bytesBeforeThisFile + bytesInFile),
+        isCancelled
+      );
+    }
+
+    if (debug) {
+      console.error("DEBUG sending FIN");
+    }
+    await session.sendControl(CTRL_FIN);
+    try {
+      await session.recvControl(5000);
+    } catch {
+      // best effort
+    }
+
+    const elapsed = (Date.now() - start) / 1000;
+    console.log("");
+    console.log(`OK ${files.length} file(s) sent, ${totalBytes} bytes in ${elapsed.toFixed(1)}s`);
+  } finally {
+    await session.close();
+  }
 }
 
 async function handshakeAsSender(session: SerialSession, debug: boolean): Promise<void> {

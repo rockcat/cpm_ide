@@ -243,8 +243,14 @@ export class RemoteCcpClient {
 	 * Fetches a file's contents. CP/M doesn't track an exact byte length for
 	 * files that aren't a whole number of 128-byte records - like any CP/M
 	 * transfer, the last block may include some trailing padding beyond the
-	 * file's real content; this is a filesystem characteristic, not
-	 * something this protocol can resolve on its own.
+	 * file's real content. putFile() (and every other writer in this
+	 * codebase - see padForCpm() in slide-ts/send.ts and XModem's own send
+	 * path) fills that padding with CTRL-Z (0x1A), the standard CP/M
+	 * text-file EOF marker, so a trailing run of it is stripped here the
+	 * same way XModem.receive() already does - see its own comment. This
+	 * can't recover a file whose last record was never CTRL-Z padded to
+	 * begin with (raw disk content from some other tool), which is a
+	 * genuine filesystem ambiguity this protocol can't resolve on its own.
 	 *
 	 * Returns an empty buffer both for a missing file and a genuinely empty
 	 * one - the wire protocol can't tell those apart (FG_MISS in the
@@ -266,7 +272,7 @@ export class RemoteCcpClient {
 			}
 			const first = await this.readByte(60000);
 			if (first === EOT) {
-				return Buffer.concat(chunks);
+				return stripTrailingCtrlZ(Buffer.concat(chunks));
 			}
 			if (first === ETX) {
 				throw new Error(`Remote CCP gave up sending ${fileName} after too many errors`);
@@ -284,6 +290,23 @@ export class RemoteCcpClient {
 			} else {
 				this.link.write(Buffer.from([NAK]));
 			}
+		}
+	}
+
+	/**
+	 * Writes a block's hex chars one at a time with a short pause between
+	 * each, rather than write()'s single unbroken burst. FP_BLOCK on the
+	 * device (remotccp.asm) decodes each hex char through RDBYT, a
+	 * busy-polled BDOS console read with no interrupt buffering - a full
+	 * 258-char block landing back-to-back can overrun that loop on slower
+	 * hardware and silently drop a byte, leaving the device blocked forever
+	 * waiting for a character that already went by (same tradeoff accepted
+	 * by writeRawPaced() in serialTerminal.ts, for the same reason).
+	 */
+	private async writeBlockPaced(text: string, charDelayMs = 3): Promise<void> {
+		for (const byte of Buffer.from(text, 'ascii')) {
+			this.link.write(Buffer.from([byte]));
+			await new Promise(resolve => setTimeout(resolve, charDelayMs));
 		}
 	}
 
@@ -321,7 +344,7 @@ export class RemoteCcpClient {
 			let acked = false;
 			let retries = 0;
 			while (!acked) {
-				this.link.write(Buffer.from(hex, 'ascii'));
+				await this.writeBlockPaced(hex);
 				// Generous budget: F_WRITE is real disk I/O, subject to the
 				// same occasional multi-second slowness as drive selects and
 				// file creation elsewhere in this protocol.
@@ -364,4 +387,13 @@ function padTo128(data: Buffer): Buffer {
 	const out = Buffer.alloc(data.length + (128 - remainder), 0x1a);
 	data.copy(out, 0);
 	return out;
+}
+
+/** Same trailing-padding strip as XModem.receive() - see getFile()'s comment. */
+function stripTrailingCtrlZ(data: Buffer): Buffer {
+	let endIdx = data.length - 1;
+	while (endIdx >= 0 && data[endIdx] === 0x1a) {
+		endIdx--;
+	}
+	return data.subarray(0, endIdx + 1);
 }

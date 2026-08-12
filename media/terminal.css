@@ -145,6 +145,30 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
 @keyframes busy-spinner-spin {
   to { transform: rotate(360deg); }
 }
+#busy-overlay-progress {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+#busy-overlay-progress[hidden] { display: none; }
+#busy-overlay-progress-text {
+  font-size: 11px;
+  opacity: 0.85;
+}
+#busy-overlay-progress-bar {
+  width: 220px;
+  height: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  border-radius: 2px;
+  overflow: hidden;
+}
+#busy-overlay-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: #fff;
+  transition: width 0.15s ease-out;
+}
 .term-cursor { animation: term-cursor-blink 1s steps(1) infinite; }
 @keyframes term-cursor-blink {
   0%, 49% {
@@ -168,7 +192,7 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
   border-bottom: 1px solid var(--vscode-panel-border, #444);
 }
 #activity-log {
-  max-height: 64px;
+  max-height: 80px;
   overflow-y: auto;
   font-family: var(--vscode-editor-font-family, monospace);
   font-size: 10px;

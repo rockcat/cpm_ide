@@ -970,7 +970,7 @@ export class SerialTerminal {
 			// RDY/RDY handshake.
 			await this.waitForIdle(300, 3000);
 			const session = new SerialSession(this.getSerialLink());
-			await sendFiles(session, [localFilePath], this.traceEnabled(), onProgress, isCancelled);
+			await sendFiles(session, [localFilePath], this.traceEnabled(), false, onProgress, isCancelled);
 			return;
 		}
 
@@ -1127,7 +1127,7 @@ export class SerialTerminal {
 					this.writeRaw(`${app === 'SLIDE.COM' ? 'A:SLIDE' : 'SLIDECPM'}\r`);
 					await this.waitForIdle(300, 3000);
 					const session = new SerialSession(this.getSerialLink());
-					await sendFiles(session, filePaths, this.traceEnabled(), onProgress, isCancelled);
+					await sendFiles(session, filePaths, this.traceEnabled(), false, onProgress, isCancelled);
 				})
 			);
 			this._onActivity.fire(`Sent ${filePaths.length} file(s) to ${drive}:`);
@@ -1758,7 +1758,7 @@ export class SerialTerminal {
 
 		try {
 			const session = new SerialSession(this.getSerialLink());
-			await sendFiles(session, [comPath], this.traceEnabled());
+			await sendFiles(session, [comPath], this.traceEnabled(), false);
 		} catch (error) {
 			this._onActivity.fire(`SLIDE send failed: ${error instanceof Error ? error.message : error} - leaving any partial ${REMOTE_CCP_FILENAME} in place for inspection`);
 			return false;
@@ -2300,7 +2300,7 @@ export class SerialTerminal {
 		return listingLinePattern.test(response);
 	}
 
-	async transferFileFromDevice(fileName: string, drive: string, expectedSizeBytes?: number): Promise<boolean> {
+	async transferFileFromDevice(fileName: string, drive: string, expectedSizeBytes?: number, destDir?: string): Promise<boolean> {
 		if (!this.port?.isOpen) {
 			vscode.window.showErrorMessage('Serial port not connected');
 			return false;
@@ -2327,7 +2327,7 @@ export class SerialTerminal {
 
 		// CP/M filenames are uppercase; the CCP doesn't case-fold what we send it.
 		const remoteFileName = fileName.toUpperCase();
-		const savePath = path.join(workspaceFolder.uri.fsPath, fileName);
+		const savePath = path.join(destDir ?? workspaceFolder.uri.fsPath, fileName);
 		if (fs.existsSync(savePath)) {
 			const choice = await vscode.window.showWarningMessage(
 				`${fileName} already exists in the workspace. Overwrite it?`,
@@ -2409,7 +2409,7 @@ export class SerialTerminal {
 	 * and a lone file in a group fall back to transferFileFromDevice() one at
 	 * a time.
 	 */
-	async receiveFilesFromDevice(files: { fileName: string; drive: string; sizeBytes?: number }[]): Promise<boolean> {
+	async receiveFilesFromDevice(files: { fileName: string; drive: string; sizeBytes?: number }[], destDir?: string): Promise<boolean> {
 		if (!this.port?.isOpen) {
 			vscode.window.showErrorMessage('Serial port not connected');
 			return false;
@@ -2418,7 +2418,7 @@ export class SerialTerminal {
 			return false;
 		}
 		if (files.length === 1) {
-			return this.transferFileFromDevice(files[0].fileName, files[0].drive, files[0].sizeBytes);
+			return this.transferFileFromDevice(files[0].fileName, files[0].drive, files[0].sizeBytes, destDir);
 		}
 
 		const app = this.getTransferApplication();
@@ -2439,13 +2439,13 @@ export class SerialTerminal {
 		let allOk = true;
 		for (const [drive, group] of byDrive) {
 			if (app === 'REMOTCCP.COM' && group.length > 1) {
-				if (!await this.receiveFileBatchViaRemoteCcp(group, drive)) {
+				if (!await this.receiveFileBatchViaRemoteCcp(group, drive, destDir)) {
 					allOk = false;
 				}
 				continue;
 			}
 			for (const f of group) {
-				if (!await this.transferFileFromDevice(f.fileName, f.drive, f.sizeBytes)) {
+				if (!await this.transferFileFromDevice(f.fileName, f.drive, f.sizeBytes, destDir)) {
 					allOk = false;
 				}
 			}
@@ -2460,19 +2460,21 @@ export class SerialTerminal {
 	 */
 	private async receiveFileBatchViaRemoteCcp(
 		files: { fileName: string; drive: string; sizeBytes?: number }[],
-		drive: string
+		drive: string,
+		destDir?: string
 	): Promise<boolean> {
 		const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
 		if (!workspaceFolder) {
 			vscode.window.showErrorMessage('Open a workspace folder to receive files into');
 			return false;
 		}
+		const targetDir = destDir ?? workspaceFolder.uri.fsPath;
 
 		// Ask about each overwrite up front, rather than partway through a
 		// shared session.
 		const toFetch: typeof files = [];
 		for (const f of files) {
-			const savePath = path.join(workspaceFolder.uri.fsPath, f.fileName);
+			const savePath = path.join(targetDir, f.fileName);
 			if (fs.existsSync(savePath)) {
 				const choice = await vscode.window.showWarningMessage(
 					`${f.fileName} already exists in the workspace. Overwrite it?`,
@@ -2499,7 +2501,7 @@ export class SerialTerminal {
 						let bytesDoneInEarlierFiles = 0;
 						for (const f of toFetch) {
 							const remoteFileName = f.fileName.toUpperCase();
-							const savePath = path.join(workspaceFolder.uri.fsPath, f.fileName);
+							const savePath = path.join(targetDir, f.fileName);
 							const fileContent = await client.getFile(
 								remoteFileName,
 								(bytesInFile) => onProgress(bytesDoneInEarlierFiles + bytesInFile),

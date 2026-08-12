@@ -53,4 +53,29 @@ export function setConnected(connected, port) {
 export function setBusy(busy) {
   isBusy = busy;
   renderState();
+  if (!busy) updateTransferProgress(undefined);
+}
+
+function formatBytes(bytes) {
+  if (bytes >= 1024 * 1024) return (bytes / (1024 * 1024)).toFixed(1) + 'M';
+  return (bytes / 1024).toFixed(1) + 'K';
+}
+
+/** `transfer` is `{ fileName, direction, bytesTransferred, totalBytes }`, or undefined when no transfer is active. */
+export function updateTransferProgress(transfer) {
+  const wrap = $('busy-overlay-progress');
+  if (!transfer) {
+    wrap.hidden = true;
+    return;
+  }
+  const verb = transfer.direction === 'send' ? 'Sending' : 'Receiving';
+  const percent = transfer.totalBytes > 0
+    ? Math.min(100, Math.round((transfer.bytesTransferred / transfer.totalBytes) * 100))
+    : undefined;
+  const amount = percent !== undefined
+    ? `${percent}% (${formatBytes(transfer.bytesTransferred)} / ${formatBytes(transfer.totalBytes)})`
+    : formatBytes(transfer.bytesTransferred);
+  $('busy-overlay-progress-text').textContent = `${verb} ${transfer.fileName} — ${amount}`;
+  $('busy-overlay-progress-fill').style.width = (percent ?? 0) + '%';
+  wrap.hidden = false;
 }
