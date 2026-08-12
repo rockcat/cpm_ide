@@ -1,12 +1,13 @@
 import * as vscode from 'vscode';
-import * as path from 'path';
 import { SerialTerminal } from './serialTerminal';
 import { SerialTerminalPanel } from './serialTerminalPanel';
 import { DebugPanel } from './debugPanel';
-import { CpmFileExplorer, CpmDriveItem, CpmFileItem } from './fileExplorer';
+import { CpmFileExplorer, CpmFileItem } from './fileExplorer';
 import { LocalFileExplorer, LocalFileSystemItem } from './localFileExplorer';
 import { BuildManager } from './build';
 import { TransfersView, TransferTreeItem, TransferDecorationProvider } from './transfersView';
+import { confirmManualSend, pickTargetDrive, resolveTargetDrive } from './transferPrompts';
+import { createCpmFilesDragAndDrop, createLocalFilesDragAndDrop } from './dragAndDrop';
 
 let serialTerminal: SerialTerminal | undefined;
 let serialTerminalPanel: SerialTerminalPanel | undefined;
@@ -16,252 +17,16 @@ let localFileExplorer: LocalFileExplorer | undefined;
 let buildManager: BuildManager | undefined;
 let cpmFilesView: vscode.TreeView<unknown> | undefined;
 
-async function confirmManualSend(fsPath: string): Promise<boolean> {
-	const choice = await vscode.window.showInformationMessage(
-		`Prepare CP/M first: run \"XMODEM <FILE> /R /X0\" in the terminal (or on the device), then click Start Send. ` +
-		`Sending: ${fsPath}`,
-		{ modal: true },
-		'Start Send'
-	);
-	return choice === 'Start Send';
-}
-
-const DRIVE_LETTERS = 'ABCDEFGHIJKLMNOP'.split('');
-
-/**
- * Candidate drives to offer for an upload: the last scan's detected drives
- * (cpmFileExplorer's cached list - reading it here doesn't put any new
- * traffic on the wire, unlike an actual scanDrives() probe, which could
- * land right before an XMODEM handshake and confuse the receiving
- * XMODEM.COM) if there are any, else just the CCP's current drive, so a
- * connection with no scan done yet still has something to offer instead of
- * coming up empty.
- */
-function candidateTargetDrives(terminal: SerialTerminal): string[] {
-	const detected = cpmFileExplorer?.detectedDrives ?? [];
-	if (detected.length > 0) {
-		return detected;
-	}
-	return terminal.activeDrive ? [terminal.activeDrive] : [];
-}
-
-/**
- * Resolves the target drive for an upload, asking the user only when
- * there's genuinely more than one candidate to choose from - see
- * candidateTargetDrives(). Falls back to offering the full A-P alphabet
- * only when neither a scan nor a known current drive can narrow it down at
- * all (e.g. a fresh connection whose CCP hasn't printed a prompt yet).
- */
-async function pickTargetDrive(terminal: SerialTerminal): Promise<string | undefined> {
-	if (!terminal.isOpen) {
-		vscode.window.showErrorMessage('Serial port not connected');
-		return undefined;
-	}
-
-	const candidates = candidateTargetDrives(terminal);
-	if (candidates.length === 1) {
-		return candidates[0];
-	}
-
-	const options = candidates.length > 0 ? candidates : DRIVE_LETTERS;
-	const picked = await vscode.window.showQuickPick(options.map((drive) => ({
-		label: `${drive}:`,
-		description: 'Target drive for upload',
-		value: drive,
-	})), {
-		title: 'Select target CP/M drive',
-		placeHolder: 'Choose destination drive for file transfer'
-	});
-
-	return picked?.value;
-}
-
-/**
- * Single file: prompts for a target drive as before. Multiple files: uses
- * whatever drive the CCP is currently sitting on rather than prompting - the
- * point of a multi-file send is firing them all off in one go, and grouping
- * them onto one drive is also what lets SerialTerminal's shared-session
- * batching (one REMOTCCP.COM/SLIDECPM.COM/SLIDE.COM launch for the whole batch) apply.
- */
-async function resolveTargetDrive(terminal: SerialTerminal, fileCount: number): Promise<string | undefined> {
-	if (fileCount > 1) {
-		if (!terminal.isOpen) {
-			vscode.window.showErrorMessage('Serial port not connected');
-			return undefined;
-		}
-		const drive = terminal.activeDrive;
-		if (!drive) {
-			vscode.window.showErrorMessage(
-				'Current CP/M drive is not known yet - let the terminal settle on a prompt first, then retry'
-			);
-		}
-		return drive;
-	}
-	return pickTargetDrive(terminal);
-}
-
-// VS Code's own convention for a tree view's drag payload - each side's
-// dragMimeTypes/dropMimeTypes just need to agree on these strings, they
-// don't need to be declared anywhere in package.json for an in-process,
-// same-extension drag like this one.
-const CPM_TREE_MIME = 'application/vnd.code.tree.cpmfilesexplorer';
-const LOCAL_TREE_MIME = 'application/vnd.code.tree.cpmlocalfilesexplorer';
-
-/**
- * The CP/M tree only has two levels - a drive is the closest thing it has
- * to a folder. Dropping directly on a file targets that file's drive;
- * dropping on a drive targets the drive itself; dropping on empty space
- * below the tree (no target at all) leaves the caller to fall back to
- * resolveTargetDrive()'s prompt.
- */
-function cpmDropTargetDrive(target: CpmDriveItem | CpmFileItem | undefined): string | undefined {
-	if (target instanceof CpmDriveItem) {
-		return target.drive;
-	}
-	if (target instanceof CpmFileItem) {
-		return target.drive;
-	}
-	return undefined;
-}
-
-/**
- * Dropping directly on a folder targets that folder; dropping on a file
- * targets the folder it's in; dropping on empty space below the tree (no
- * target at all) targets the workspace root, matching the tree's own
- * top-level listing.
- */
-function localDropTargetDir(target: LocalFileSystemItem | undefined): string | undefined {
-	const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-	if (!target?.resourceUri) {
-		return workspaceRoot;
-	}
-	return target.isDirectory ? target.resourceUri.fsPath : path.dirname(target.resourceUri.fsPath);
-}
-
-/**
- * Drag source for the CP/M Files tree, drop target for files dragged in
- * from the Local Files tree (upload) - see localFilesDragAndDrop for the
- * reverse direction. Both close over the module-level serialTerminal/
- * cpmFileExplorer/localFileExplorer rather than taking them as parameters,
- * matching how the command handlers registered in activate() already do
- * this.
- */
-const cpmFilesDragAndDrop: vscode.TreeDragAndDropController<CpmDriveItem | CpmFileItem> = {
-	dragMimeTypes: [CPM_TREE_MIME],
-	dropMimeTypes: [LOCAL_TREE_MIME],
-
-	handleDrag(source, dataTransfer) {
-		// Drive folders aren't a transferable "file" - only actual files
-		// dragged out are offered to whatever this gets dropped on.
-		const files = source.filter((item): item is CpmFileItem => item instanceof CpmFileItem);
-		if (files.length > 0) {
-			dataTransfer.set(CPM_TREE_MIME, new vscode.DataTransferItem(files));
-		}
-	},
-
-	async handleDrop(target, dataTransfer) {
-		const item = dataTransfer.get(LOCAL_TREE_MIME);
-		if (!item || !serialTerminal) {
-			return;
-		}
-
-		let dragged: LocalFileSystemItem[] = [];
-		
-		try {
-			if (typeof item.value === 'string') {
-				// This is a stringified JSON array of LocalFileSystemItem objects
-				dragged = JSON.parse(item.value) as LocalFileSystemItem[];
-			} else if (Array.isArray(item.value)) {
-				// This is an array of LocalFileSystemItem objects
-				dragged = item.value as LocalFileSystemItem[];
-			}
-		} catch (error) {
-			console.error('Error parsing dragged data:', error);
-		}
-		
-		const filePaths = (dragged ?? [])
-			.filter(item => !item.isDirectory && item.resourceUri)
-			.map(item => {
-				const uri = vscode.Uri.from(item.resourceUri!);
-				return uri.fsPath;
-			});
-
-		if (filePaths.length === 0) {
-			return;
-		}
-
-		const confirmed = await vscode.window.showWarningMessage(
-			'Transfer these files from Local to CP/M?',
-			{ modal: true, detail: filePaths.map(p => path.basename(p)).join('\n') },
-			'OK'
-		);
-		if (confirmed !== 'OK') {
-			return;
-		}
-
-		const targetDrive = cpmDropTargetDrive(target) ?? await resolveTargetDrive(serialTerminal, filePaths.length);
-		if (!targetDrive) {
-			return;
-		}
-		if (await serialTerminal.sendFilesToDevice(filePaths, targetDrive)) {
-			await cpmFileExplorer?.refreshDrive(targetDrive);
-		}
-	}
+// Getters (rather than the module `let`s directly) so the drag-and-drop
+// controllers - constructed once, before cpmFileExplorer/localFileExplorer
+// are necessarily assigned yet - always see the current value at drop time.
+const dragAndDropDeps = {
+	getSerialTerminal: () => serialTerminal,
+	getCpmFileExplorer: () => cpmFileExplorer,
+	getLocalFileExplorer: () => localFileExplorer
 };
-
-/** Reverse direction of cpmFilesDragAndDrop - see its comment. */
-const localFilesDragAndDrop: vscode.TreeDragAndDropController<LocalFileSystemItem> = {
-	dragMimeTypes: [LOCAL_TREE_MIME],
-	dropMimeTypes: [CPM_TREE_MIME],
-
-	handleDrag(source, dataTransfer) {
-		const files = source.filter(item => !item.isDirectory);
-		if (files.length > 0) {
-			dataTransfer.set(LOCAL_TREE_MIME, new vscode.DataTransferItem(files));
-		}
-	},
-
-	async handleDrop(target, dataTransfer) {
-		const item = dataTransfer.get(CPM_TREE_MIME);
-		if (!item || !serialTerminal) {
-			return;
-		}
-
-		let dragged: CpmFileItem[] = [];
-		
-		try {
-			if (typeof item.value === 'string') {
-				// This is a stringified JSON array of CpmFileItem objects
-				dragged = JSON.parse(item.value) as CpmFileItem[];
-			} else if (Array.isArray(item.value)) {
-				// This is an array of CpmFileItem objects
-				dragged = item.value as CpmFileItem[];
-			}
-		} catch (error) {
-			console.error('Error parsing dragged data:', error);
-		}
-
-		if (dragged.length === 0) {
-			return;
-		}
-
-		const confirmed = await vscode.window.showWarningMessage(
-			'Transfer these files from CP/M to Local?',
-			{ modal: true, detail: dragged.map(item => `${item.fileName} (${item.drive}:)`).join('\n') },
-			'OK'
-		);
-		if (confirmed !== 'OK') {
-			return;
-		}
-
-		if (await serialTerminal.receiveFilesFromDevice(
-			dragged.map(item => ({ fileName: item.fileName, drive: item.drive, sizeBytes: item.sizeBytes })),
-			localDropTargetDir(target)
-		)) {
-			localFileExplorer?.refresh();
-		}
-	}
-};
+const cpmFilesDragAndDrop = createCpmFilesDragAndDrop(dragAndDropDeps);
+const localFilesDragAndDrop = createLocalFilesDragAndDrop(dragAndDropDeps);
 
 export function activate(context: vscode.ExtensionContext) {
 	console.log('CP/M IDE extension is now active');
@@ -394,7 +159,7 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			const targetDrive = await pickTargetDrive(serialTerminal);
+			const targetDrive = await pickTargetDrive(serialTerminal, cpmFileExplorer);
 			if (!targetDrive) {
 				return;
 			}
@@ -416,7 +181,7 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			const targetDrive = await resolveTargetDrive(serialTerminal, uris.length);
+			const targetDrive = await resolveTargetDrive(serialTerminal, cpmFileExplorer, uris.length);
 			if (!targetDrive) {
 				return;
 			}
@@ -440,7 +205,7 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			const targetDrive = await resolveTargetDrive(serialTerminal, filePaths.length);
+			const targetDrive = await resolveTargetDrive(serialTerminal, cpmFileExplorer, filePaths.length);
 			if (!targetDrive) {
 				return;
 			}
@@ -466,7 +231,7 @@ export function activate(context: vscode.ExtensionContext) {
 				return;
 			}
 
-			const targetDrive = await resolveTargetDrive(serialTerminal, filePaths.length);
+			const targetDrive = await resolveTargetDrive(serialTerminal, cpmFileExplorer, filePaths.length);
 			if (!targetDrive) {
 				return;
 			}
@@ -492,6 +257,25 @@ export function activate(context: vscode.ExtensionContext) {
 				items.map(i => ({ fileName: i.fileName, drive: i.drive, sizeBytes: i.sizeBytes }))
 			)) {
 				localFileExplorer?.refresh();
+			}
+		}),
+
+		vscode.commands.registerCommand('cpm-ide.deleteRemoteFile', async (fileItem: CpmFileItem) => {
+			if (!serialTerminal || !fileItem) {
+				return;
+			}
+
+			const confirmed = await vscode.window.showWarningMessage(
+				`Delete ${fileItem.fileName} from ${fileItem.drive}:? This cannot be undone.`,
+				{ modal: true },
+				'Delete'
+			);
+			if (confirmed !== 'Delete') {
+				return;
+			}
+
+			if (await serialTerminal.deleteFileOnDevice(fileItem.fileName, fileItem.drive)) {
+				await cpmFileExplorer?.refreshDrive(fileItem.drive);
 			}
 		}),
 

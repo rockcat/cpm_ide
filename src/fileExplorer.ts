@@ -209,4 +209,17 @@ export class CpmFileItem extends vscode.TreeItem {
 			this.tooltip += ` (${formatFileSize(sizeBytes)})`;
 		}
 	}
+
+	static fromDataTransferItemHandles(itemHandles: string[]): CpmFileItem[] {
+
+		return itemHandles.map(handle => {
+			const parts = handle.split(':');
+			const [_level0, drive, _level1, name] = parts;
+			const fileType = name.split('.')[1] || 'FILE'; // 8.3 filenames from cp/m
+
+			return new CpmFileItem(name, drive, fileType, undefined);
+		});
+
+
+	}
 }

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import { formatFileSize } from './formatFileSize';
+import { Uri } from 'vscode';
 
 export class LocalFileExplorer implements vscode.TreeDataProvider<LocalFileSystemItem> {
 	private _onDidChangeTreeData = new vscode.EventEmitter<LocalFileSystemItem | undefined>();
@@ -50,6 +51,8 @@ const ASM_EXTENSIONS = new Set(['.asm', '.s', '.z80']);
 const C_EXTENSIONS = new Set(['.c']);
 
 export class LocalFileSystemItem extends vscode.TreeItem {
+	public sizeBytes?: number;
+
 	constructor(fsPath: string, public readonly isDirectory: boolean, sizeBytes?: number) {
 		super(
 			path.basename(fsPath),
@@ -57,6 +60,7 @@ export class LocalFileSystemItem extends vscode.TreeItem {
 		);
 		this.resourceUri = vscode.Uri.file(fsPath);
 		this.iconPath = isDirectory ? vscode.ThemeIcon.Folder : vscode.ThemeIcon.File;
+		this.sizeBytes = sizeBytes;
 
 		if (isDirectory) {
 			this.contextValue = 'localFolder';
@@ -77,5 +81,14 @@ export class LocalFileSystemItem extends vscode.TreeItem {
 				this.description = formatFileSize(sizeBytes);
 			}
 		}
+	}
+
+	static fromDataTransferItemHandles(itemHandles: string[], localFolder: string): LocalFileSystemItem[] {
+		return itemHandles.map(handle => {
+			const fsPath = path.join(localFolder, handle.replace('0:','').substring(2)); // Remove leading "0/
+			const isDirectory = fs.lstatSync(fsPath).isDirectory();
+			const sizeBytes = isDirectory ? undefined : fs.statSync(fsPath).size;
+			return new LocalFileSystemItem(fsPath, isDirectory, sizeBytes);
+		});
 	}
 }

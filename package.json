@@ -109,6 +109,12 @@
         "enablement": "cpmIde.connected"
       },
       {
+        "command": "cpm-ide.deleteRemoteFile",
+        "title": "CP/M IDE: Delete File (ERA)",
+        "icon": "$(close)",
+        "enablement": "cpmIde.connected"
+      },
+      {
         "command": "cpm-ide.receiveXmodemManual",
         "title": "CP/M IDE: Manual Receive (XMODEM)",
         "icon": "$(arrow-down)",
@@ -255,6 +261,11 @@
         {
           "command": "cpm-ide.debugRemoteFile",
           "when": "view == cpmFilesExplorer && viewItem == cpmFile-com && cpmIde.connected",
+          "group": "inline"
+        },
+        {
+          "command": "cpm-ide.deleteRemoteFile",
+          "when": "view == cpmFilesExplorer && viewItem =~ /^cpmFile/ && cpmIde.connected",
           "group": "inline"
         },
         {

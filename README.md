@@ -27,6 +27,9 @@ A VS Code extension for CP/M application development with an integrated serial t
 - Drive/file scanning always tries Remote CCP first and transparently falls back to the slower CCP `DIR`-driven scan if it's unavailable, regardless of which transfer application is selected
 - Automatic `PIP` copy of whichever helper (`REMOTCCP.COM`, `XMODEM.COM`, or `SLIDECPM.COM`) is needed from `A:` (or, for Remote CCP on microBeast, `C:`) to the target drive - `SLIDE.COM` is the one exception, since it must already be on the device
 - Target-drive picker before each upload - only asks when there's genuinely more than one candidate drive (the last scan's detected drives, or the CCP's current drive as a fallback); skips the prompt entirely when there's just one
+- Drag and drop between the Local Files and CP/M Files panels in either direction: drop onto a CP/M file/drive to target that drive directly (otherwise falls back to the usual drive picker), and drop onto a local file/folder to target its containing folder (otherwise falls back to the workspace root)
+- Slide/`SLIDECPM.COM` automatically detect whether the device-side firmware escapes bytes that wouldn't survive the BIOS console-output path (bit 7 gets stripped on some hardware) and adapt transparently per connection - works unmodified against both older, non-escaping device builds and newer ones that announce the capability, with no separate setting to manage
+- Delete a remote file (with a confirmation prompt) via the inline delete icon in the CP/M Files panel, sent as the CCP's own `ERA` command
 
 ### 🐞 Debugging with DDT
 
@@ -153,9 +156,11 @@ If a `Makefile`/`makefile` is found in the workspace root **and** `cpmIde.makeCo
 - **CP/M sidebar**: Use the CP/M IDE activity bar icon to open the "CP/M Files" and "Local Files" panels
 - **To Device (local file area)**: Right-click any local file in Explorer, or use the inline icon in the Local Files panel → "Auto Send File"
 - **From Device**: Click the inline download icon next to a remote file in the CP/M Files panel → "Auto Receive File"
+- **Drag and drop**: Drag files from the Local Files panel onto the CP/M Files panel to upload, or the reverse to download - drop directly onto a target file/drive/folder to pick it as the destination, or onto empty space to fall back to the usual picker
 - **Batch send**: Select multiple local files → "Send (Slide)" to transfer them all in one windowed transfer
 - **Manual XMODEM**: "Manual Send (XMODEM)" / "Manual Receive (XMODEM)" bypass Remote CCP entirely, for diagnosing device-side issues
 - **Upload flow**: Select the target drive (A:-P:); the extension ensures whichever helper program the chosen transfer method needs is present on that drive, copying it from `A:` via `PIP` first if not (prompting for confirmation the first time)
+- **Delete**: Click the inline delete (✕) icon next to a remote file in the CP/M Files panel, confirm, and it's removed via `ERA`; the drive listing refreshes automatically once it's verified gone
 
 ### Remote CCP
 
@@ -188,16 +193,24 @@ Remote CCP (`remote/remotccp.asm`, see `specs/Remote CCP Specification.md`) is a
 
 ### Core Modules
 
-- **extension.ts** - Main extension entry point, command registration, and connection-status UI
-- **serialTerminal.ts** - Serial port management, terminal integration, orchestration of the Remote CCP/XMODEM/Slide transfer paths, and the DDT debug session state machine
+- **extension.ts** - Extension entry point: command registration and connection-status UI
+- **dragAndDrop.ts** - Drag-and-drop controllers for the CP/M Files/Local Files panels (both directions)
+- **transferPrompts.ts** - Target-drive picker prompts shared by uploads, whether triggered by a command or a drop
+- **serialTerminal.ts** - Serial port lifecycle, low-level I/O primitives (write/read/prompt-wait), and the public API the rest of the extension calls - most actual transfer/debug logic lives in the modules below, which it delegates to
+- **fileTransferSend.ts** / **fileTransferReceive.ts** - Upload/download orchestration across the three transfer protocols, plus drive/file scanning
+- **fileDelete.ts** - Remote file deletion via the CCP's `ERA` command
+- **transferProtocol.ts** / **transferAvailability.ts** - Per-protocol identity/availability (`REMOTCCP.COM`/`XMODEM.COM`/`SLIDECPM.COM`/`SLIDE.COM`): what each is called, whether it's usable right now, and how it's launched
+- **remoteCcpInstall.ts** / **remoteCcpBootstrap.ts** - Remote CCP's five-strategy self-install (Slide, XMODEM, ED, Intel HEX via `PIP`, raw binary via `PIP`) and session launch
+- **ddtSession.ts** - The DDT debug session state machine (command/response routing, Step/Go tracking) and launch
+- **deviceType.ts** - Small device-type-driven helpers (`cpmIde.deviceType`, Remote CCP's home drive) shared across the modules above
 - **serialTerminalPanel.ts** - Webview host for the interactive terminal panel
 - **debugPanel.ts** - Webview host for the DDT Debug panel (registers/flags, source listing, Step/Step Over/Go/Restart/End Session)
 - **listingFile.ts** - Parses an assembler `.lst` file into address-to-source-line entries for the DDT Debug panel's listing view
 - **remoteCcp.ts** - Client for the Remote CCP protocol (drive/file listing, get/put)
 - **xmodem.ts** - XMODEM protocol implementation (128-byte checksum variant) and the shared `SerialLink` abstraction used by all transfer protocols
-- **slide-ts/** - Windowed, CRC16, multi-file Slide transfer protocol (`protocol.ts`, `send.ts`, `recv.ts`)
+- **slide-ts/** - Windowed, CRC16, multi-file Slide transfer protocol, including the escaping-capability negotiation (`protocol.ts`, `send.ts`, `recv.ts`)
 - **transferQueue.ts** - Queues/serializes background transfers so only one touches the wire at a time, and tracks their progress for the Transfers view
-- **fileExplorer.ts** - Tree view providers for the remote CP/M files and local workspace files
+- **fileExplorer.ts** / **localFileExplorer.ts** - Tree view providers for the remote CP/M files and local workspace files
 - **build.ts** - Build system integration for the assembler, compiler, and Makefile-driven builds
 - **remote/remotccp.asm** - The Z80 assembly source for the on-device Remote CCP helper (assembled to `remote/remotccp.com`, bundled with the extension)
 - **media/** - Webview UI for the terminal panel (`terminal.html`/`.js`/`.css`) and the DDT Debug panel (`debug.html`/`.js`/`.css`)
@@ -210,6 +223,8 @@ Transfer protocols are available, selected via `cpmIde.transferApplication` (dri
 2. **XMODEM** - standard 128-byte XMODEM; supports CRC-16 blocks when sending to a device that requests them, checksum-only when receiving from one. Also available directly via the manual send/receive commands. Requires `XMODEM.COM` on the device (auto-copied from `A:` via `PIP` when needed).
 3. **Slide** - a sliding-window (4 frames in flight), 1024-byte-frame, CRC16 protocol for sending multiple files in a single batch. Requires `SLIDECPM.COM` on the device (auto-copied from `A:` via `PIP` when needed).
 4. **SLIDE.COM** - microBeast-only variant of Slide. It only ever runs from `A:` (never copied to or launched from another drive), so it's launched as `A:SLIDE` regardless of which drive is current/being transferred to. Unlike the other three, there's no bootstrap/copy support for it - it must already be on `A:` - and it only works at 19,200 baud.
+
+Both Slide variants negotiate byte-escaping per connection rather than assuming it: some CP/M BIOS console-output paths strip bit 7 of every transmitted byte, so newer device firmware escapes anything that wouldn't survive that and announces the capability right after its wakeup signature. The extension watches for that announcement and only unescapes incoming bytes once a peer has actually declared it - a peer that never announces it (older firmware, or `SLIDE.COM`'s raw UART path, which never needs escaping) is passed through unchanged. This means the same build works against old and new device-side firmware without a setting to flip.
 
 All directory operations and file transfers are performed transparently, with command output hidden from the interactive terminal unless explicitly requested (e.g. via `cpmIde.enableSerialTrace`).
 
