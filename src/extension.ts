@@ -254,7 +254,11 @@ export function activate(context: vscode.ExtensionContext) {
 			}
 
 			if (await serialTerminal.receiveFilesFromDevice(
-				items.map(i => ({ fileName: i.fileName, drive: i.drive, sizeBytes: i.sizeBytes }))
+				items.map(i => ({
+					fileName: i.fileName,
+					drive: i.drive,
+					sizeBytes: cpmFileExplorer?.totalSizeBytes(i.drive, i.fileName) ?? i.sizeBytes,
+				}))
 			)) {
 				localFileExplorer?.refresh();
 			}

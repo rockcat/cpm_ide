@@ -90,6 +90,26 @@ export class CpmFileExplorer implements vscode.TreeDataProvider<CpmDriveItem | C
 	}
 
 	/**
+	 * Sums sizeBytes across every listed entry matching `drive`+`fileName`.
+	 * A file spanning multiple CP/M extents (over 16KB) shows up as one
+	 * CpmFile per extent (see toCpmFiles's comment) - each entry only
+	 * reports that one extent's own record count, so any single entry's
+	 * sizeBytes understates the true file size for such a file. Used as
+	 * the expected-size estimate when actually downloading a file, rather
+	 * than for the tree's own per-extent display, which intentionally
+	 * keeps them separate to match DIR's own presentation. Returns
+	 * undefined if there's no matching entry, or any matching entry has no
+	 * known size (the plain-DIR fallback listing never does).
+	 */
+	totalSizeBytes(drive: string, fileName: string): number | undefined {
+		const files = (this.drives.get(drive) ?? []).filter(f => f.name === fileName);
+		if (files.length === 0 || files.some(f => f.sizeBytes === undefined)) {
+			return undefined;
+		}
+		return files.reduce((sum, f) => sum + (f.sizeBytes ?? 0), 0);
+	}
+
+	/**
 	 * recordCount (128-byte CP/M records, from the Remote CCP FL command)
 	 * converts straight to a byte size; the plain DIR fallback has no size
 	 * info at all, so sizeBytes is left undefined for those entries.
@@ -174,7 +194,17 @@ export class CpmFileExplorer implements vscode.TreeDataProvider<CpmDriveItem | C
 
 export class CpmDriveItem extends vscode.TreeItem {
 	constructor(public drive: string) {
-		super(`Drive ${drive}:`, vscode.TreeItemCollapsibleState.Collapsed);
+		super(`${drive}:`, vscode.TreeItemCollapsibleState.Collapsed);
+		// Without an explicit id, VS Code falls back to deriving the tree's
+		// internal drag/drop item handle from each element's position+label,
+		// recomputed fresh every getChildren() call - fine for rendering, but
+		// unreliable as the identity a cross-tree drop's `target` resolves
+		// back to. An explicit, stable id (just the drive letter here, since
+		// it's already unique) fixes that, and doubles as a handle whose
+		// content dragAndDrop.ts's cpmDropTargetDrive() can parse directly -
+		// the drive is the whole id for a drive item, the part before the
+		// first ':' for a file item (see CpmFileItem below).
+		this.id = drive;
 		this.iconPath = new vscode.ThemeIcon('folder');
 		this.contextValue = 'cpmDrive';
 	}
@@ -188,6 +218,9 @@ export class CpmFileItem extends vscode.TreeItem {
 		public sizeBytes?: number
 	) {
 		super(fileName);
+		// See CpmDriveItem's constructor comment - same reasoning, `drive:name`
+		// here so the drive is always the part before the first ':'.
+		this.id = `${drive}:${fileName}`;
 		// Suffixed for .COM specifically so the "Debug" inline button
 		// (launch DDT directly against a file already on the device, no
 		// transfer) can target just those, while "Download" still matches

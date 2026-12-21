@@ -18,15 +18,22 @@ const LOCAL_TREE_MIME = 'application/vnd.code.tree.cpmlocalfilesexplorer';
  * dropping on a drive targets the drive itself; dropping on empty space
  * below the tree (no target at all) leaves the caller to fall back to
  * resolveTargetDrive()'s prompt.
+ *
+ * Reads the drive from `target.id` (CpmDriveItem/CpmFileItem's constructors
+ * set it to `drive` / `drive:fileName` - see their comments) rather than
+ * `target.drive` directly. For a drop landing on a different tree view than
+ * the one the drag started in, VS Code resolves `target` by looking up
+ * whichever element its own drag/drop item-handle scheme currently maps to
+ * - without an explicit id that handle is derived from each element's
+ * position+label, recomputed fresh on every getChildren() call, and could
+ * resolve to a stale or mismatched element after the tree had refreshed
+ * between renders. The id is the part of that handle scheme this code
+ * controls directly, so parsing it is the reliable path; `target.drive`
+ * would only be correct if `target` really is the live instance it looks
+ * like.
  */
 function cpmDropTargetDrive(target: CpmDriveItem | CpmFileItem | undefined): string | undefined {
-	if (target instanceof CpmDriveItem) {
-		return target.drive;
-	}
-	if (target instanceof CpmFileItem) {
-		return target.drive;
-	}
-	return undefined;
+	return target?.id?.split(':')[0];
 }
 
 /**
@@ -187,8 +194,13 @@ export function createLocalFilesDragAndDrop(deps: DragAndDropDeps): vscode.TreeD
 				return;
 			}
 
+			const cpmFileExplorer = deps.getCpmFileExplorer();
 			if (await serialTerminal.receiveFilesFromDevice(
-				dragged.map(item => ({ fileName: item.fileName, drive: item.drive, sizeBytes: item.sizeBytes })),
+				dragged.map(item => ({
+					fileName: item.fileName,
+					drive: item.drive,
+					sizeBytes: cpmFileExplorer?.totalSizeBytes(item.drive, item.fileName) ?? item.sizeBytes,
+				})),
 				localDropTargetDir(target)
 			)) {
 				deps.getLocalFileExplorer()?.refresh();
