@@ -514,6 +514,8 @@
     "assemble-remote": "cd remote && zasm remotccp.asm -o REMOTCCP.COM && zasm --target=ram -x remotccp.asm",
     "assemble-xmodem": "cd remote && zasm --asm8080 xmodem.asm -o XMODEM.COM && zasm --asm8080 --target=ram -x xmodem.asm",
     "watch": "tsc -watch -p ./",
+    "rebuild-native": "electron-rebuild -v 43.8.13 -f -w @serialport/bindings",
+    "package": "npm run rebuild-native && npx @vscode/vsce@4.1.1 package",
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src --ext ts",
     "test": "node ./out/test/runTest.js",
