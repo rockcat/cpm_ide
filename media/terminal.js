@@ -119,16 +119,38 @@ function playWebviewBeep() {
     }
 
     // Scales the terminal's font size so the chosen COLSxROWS character grid
-    // fits the panel's currently available space, without overflowing either
-    // dimension. No-ops until the term-size dropdown has a value (i.e.
-    // before the 'init' message has been handled).
+    // is as large as it can be while still fitting the panel's currently
+    // available space (which may be portrait or landscape - whichever of
+    // width/height is tighter determines the font), then rounds down to
+    // the nearest whole pixel size that still fits (fractional sizes render
+    // blurry/misaligned). No-ops until the term-size dropdown has a value
+    // (i.e. before the 'init' message has been handled).
     function applyTerminalSize() {
       const raw = $('termsize').value;
       if (!raw) return;
       const [cols, rows] = raw.split('x').map(Number);
       const out = $('output');
+      const wrap = out.parentElement;
+      const activityPanel = $('activity-panel');
       const style = getComputedStyle(out);
       const lineHeightRatio = 1.4;
+
+      // Undo any exact-fit sizing a previous call left on #output-wrap/
+      // #output before measuring, so availWidth/availHeight below always
+      // reflect the panel's true max space rather than whatever a prior
+      // (possibly different rows/cols/font) fit constrained it to -
+      // otherwise repeated calls (e.g. from the ResizeObserver below, or
+      // the panel itself being resized) would compound against a stale
+      // budget. #activity-panel is pinned to its 80px floor rather than
+      // reset to its own CSS flex:1 - #output-wrap's fallback flex:1 would
+      // otherwise be sharing body's remaining height evenly with another
+      // flex:1 sibling instead of getting an undisputed read of it,
+      // producing a much-too-small availHeight (and starting the console
+      // far smaller than it can actually be). Restored to flex:1 at the
+      // end so it grows into whatever's genuinely left over.
+      wrap.style.flex = '';
+      out.style.flex = '';
+      activityPanel.style.flex = '0 0 80px';
 
       const measurer = document.createElement('span');
       measurer.style.position = 'absolute';
@@ -143,6 +165,8 @@ function playWebviewBeep() {
 
       const paddingX = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
       const paddingY = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      const borderX = parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth);
+      const borderY = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
       const availWidth = out.clientWidth - paddingX;
       const availHeight = out.clientHeight - paddingY;
 
@@ -152,6 +176,26 @@ function playWebviewBeep() {
 
       out.style.fontSize = fontSize + 'px';
       out.style.lineHeight = String(lineHeightRatio);
+
+      // Shrink #output-wrap to exactly the height `rows` needs at this font
+      // size, instead of staying stretched to fill all remaining panel
+      // space (its own flex:1) - if width was the binding constraint above,
+      // this leaves height unused, and #activity-panel (flex:1 in
+      // terminal.css) grows to reclaim it rather than it sitting empty
+      // below the last row.
+      const exactHeight = Math.ceil(rows * lineHeightRatio * fontSize) + paddingY + borderY;
+      wrap.style.flex = `0 0 ${exactHeight}px`;
+      activityPanel.style.flex = '1';
+
+      // Same idea for width: if height was the binding constraint instead,
+      // the grid at this font size doesn't reach the panel's full width.
+      // Rather than stretch #output to fill that gap (which would draw
+      // column `cols` further right than it actually is), size it exactly
+      // and leave it left-justified (output-wrap's default
+      // justify-content) - the wrap's own background (see terminal.css)
+      // then shows through on the right as a "columns end here" gutter.
+      const exactWidth = Math.ceil(cols * charWidthPerPx * fontSize) + paddingX + borderX;
+      out.style.flex = exactWidth < wrap.clientWidth ? `0 0 ${exactWidth}px` : '1';
     }
 
     wireControlListeners({
@@ -163,8 +207,12 @@ function playWebviewBeep() {
     });
 
     // Fires once immediately with the current size, then again on every
-    // resize (panel drag, sidebar toggle, etc.).
-    new ResizeObserver(() => applyTerminalSize()).observe($('output'));
+    // resize (panel drag, sidebar toggle, etc.). Watches <body> rather than
+    // #output itself - applyTerminalSize() now pins #output/#output-wrap to
+    // an exact-fit pixel size (see its own comments), so #output's box
+    // stops changing size once that's applied; growing/shrinking the
+    // surrounding panel no longer shows up there at all, only on body.
+    new ResizeObserver(() => applyTerminalSize()).observe(document.body);
 
     console.log('[Webview] Sending listPorts message');
     vscode.postMessage({ command: 'listPorts' });
@@ -203,6 +251,11 @@ function playWebviewBeep() {
 
     $('remotccp-send-btn').addEventListener('click', () => {
       vscode.postMessage({ command: 'sendRemoteCcp' });
+    });
+
+    $('busy-overlay-cancel-btn').addEventListener('click', () => {
+      $('busy-overlay-cancel-btn').disabled = true;
+      vscode.postMessage({ command: 'cancelActiveTransfer' });
     });
 
     // Tracks whether the user has scrolled up to read history, so new

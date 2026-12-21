@@ -95,6 +95,7 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
   min-height: 80px;
   position: relative;
   display: flex;
+  background: rgba(var(--vscode-terminal-background), 0.5);
 }
 #output {
   flex: 1;
@@ -145,6 +146,14 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
 @keyframes busy-spinner-spin {
   to { transform: rotate(360deg); }
 }
+#busy-overlay-activity {
+  font-size: 11px;
+  opacity: 0.85;
+  max-width: 320px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #busy-overlay-progress {
   display: flex;
   flex-direction: column;
@@ -169,6 +178,13 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
   background: #fff;
   transition: width 0.15s ease-out;
 }
+/* #busy-overlay itself is pointer-events:none (see its own comment) so
+   typing/clicking the terminal underneath isn't blocked while it's just
+   showing status - this opts the cancel button back in specifically. */
+#busy-overlay-cancel-btn {
+  pointer-events: auto;
+  margin-top: 2px;
+}
 .term-cursor { animation: term-cursor-blink 1s steps(1) infinite; }
 @keyframes term-cursor-blink {
   0%, 49% {
@@ -177,8 +193,16 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
   }
   50%, 100% { background: transparent; }
 }
+/* Fills whatever vertical space #output-wrap doesn't need once it's been
+   shrunk to its exact-fit height (see terminal.js's applyTerminalSize) -
+   flex:1/min-height:0 here is what lets #activity-log grow into that
+   reclaimed space instead of it sitting empty below the console. Stays at
+   its 80px floor whenever the console has no leftover height to give up. */
 #activity-panel {
-  flex-shrink: 0;
+  flex: 1;
+  min-height: 80px;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--vscode-panel-border, #444);
   border-top: none;
 }
@@ -190,9 +214,11 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
   color: green;
   background: var(--vscode-sideBarSectionHeader-background, rgba(128,128,128,0.08));
   border-bottom: 1px solid var(--vscode-panel-border, #444);
+  flex-shrink: 0;
 }
 #activity-log {
-  max-height: 80px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   font-family: var(--vscode-editor-font-family, monospace);
   font-size: 10px;

@@ -122,6 +122,17 @@ export class SerialTerminalPanel {
 				case 'sendData':
 					this.serialTerminal.sendData(msg.data);
 					break;
+				case 'cancelActiveTransfer': {
+					// "Active" here means the queue item shown in the busy
+					// overlay's progress bar (transferProgress below already
+					// picks the same one) - there's only ever one, since
+					// TransferQueue runs its items strictly one at a time.
+					const active = this.serialTerminal.transferQueue.all.find(i => i.status === 'active');
+					if (active) {
+						this.serialTerminal.transferQueue.cancel(active.id);
+					}
+					break;
+				}
 				case 'listPorts': {
 					try {
 						const ports = await SerialPort.list();

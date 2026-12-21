@@ -15,6 +15,12 @@ export function appendActivity(text) {
   log.appendChild(entry);
   while (log.children.length > 50) log.removeChild(log.firstChild);
   log.scrollTop = log.scrollHeight;
+
+  // Mirrored into the busy overlay itself (under "Syncing…") so the latest
+  // background-task status is visible without looking away to the
+  // activity-log panel - the overlay is only ever shown while busy, so
+  // there's nothing to hide/show here beyond just keeping the text current.
+  $('busy-overlay-activity').textContent = text;
 }
 
 export function renderState() {
@@ -67,6 +73,16 @@ export function updateTransferProgress(transfer) {
   if (!transfer) {
     wrap.hidden = true;
     return;
+  }
+  if (wrap.hidden) {
+    // Rising edge: a transfer just started being shown (the first one, or
+    // the next one in a queue of several) - re-arm the cancel button in
+    // case it was left disabled by cancelling an earlier transfer. Doing
+    // this only on the transition (not on every progress tick) matters
+    // because the just-cancelled transfer can still report a tick or two
+    // of its own while it unwinds - re-enabling on every tick would make
+    // the button flicker back on right after the click that disabled it.
+    $('busy-overlay-cancel-btn').disabled = false;
   }
   const verb = transfer.direction === 'send' ? 'Sending' : 'Receiving';
   const percent = transfer.totalBytes > 0
