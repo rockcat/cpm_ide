@@ -17,6 +17,13 @@ remote/*
 !remote/xmodem.asm
 !remote/drivetest.asm
 !remote/fltest.asm
+!remote/slide.asm
+!remote/slidecpm.asm
+!remote/remotccp.com
+!remote/xmodem.com
+!remote/slidecpm.com
+!remote/SLIDE.COM
+!remote/DDT.COM
 
 examples/
 
