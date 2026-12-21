@@ -391,13 +391,84 @@ export async function sendRemoteCcpRaw(terminal: SerialTerminal): Promise<boolea
 	});
 }
 
+const REMOTE_CCP_NEW_FILENAME = 'REMOTCCP.NEW';
+
+/**
+ * Updates an out-of-date REMOTCCP.COM on `drive` using the already-running
+ * `client` itself rather than any of bootstrapRemoteCcp's install paths -
+ * Remote CCP's own FP command is a far more reliable transfer than XMODEM/
+ * ED/PIP fallbacks ever needed to be, since there's no CCP-driven RDR:
+ * handshake to desync.
+ *
+ * The new binary can't simply overwrite REMOTCCP.COM in place: `client` is
+ * the old version still resident and executing out of memory on the
+ * device, and FP's own delete-then-create (see putFile's spec) would be
+ * deleting/recreating the very file that's currently running. So the new
+ * version is written under a temporary name first, then swapped in after
+ * quitting back to the CCP:
+ *
+ * 1. FP the new binary as REMOTCCP.NEW (old REMOTCCP.COM keeps running -
+ *    untouched)
+ * 2. Q back to the CCP (old REMOTCCP.COM is no longer resident/running)
+ * 3. ERA REMOTCCP.COM
+ * 4. REN REMOTCCP.COM=REMOTCCP.NEW
+ *
+ * Must be called from within withExclusiveAccess. Leaves whatever partial
+ * state a failed step produced in place for inspection, same as every
+ * other install/update path in this file - the caller's next
+ * ensureRemoteCcpOnDrive will see REMOTCCP.COM missing and fall back to a
+ * fresh bootstrap if this didn't fully complete.
+ */
+async function updateRemoteCcp(terminal: SerialTerminal, client: RemoteCcpClient, drive: string): Promise<boolean> {
+	const comPath = terminal.context.asAbsolutePath(path.join('remote', 'remotccp.com'));
+	let fileContent: Buffer;
+	try {
+		fileContent = fs.readFileSync(comPath);
+	} catch (error) {
+		terminal.fireActivity(`Remote CCP update failed: couldn't read bundled ${REMOTE_CCP_FILENAME}`);
+		return false;
+	}
+
+	terminal.fireActivity(`Sending updated ${REMOTE_CCP_FILENAME} as ${REMOTE_CCP_NEW_FILENAME} on ${drive}:…`);
+	try {
+		await client.putFile(REMOTE_CCP_NEW_FILENAME, fileContent);
+	} catch (error) {
+		terminal.fireActivity(`Remote CCP update failed sending ${REMOTE_CCP_NEW_FILENAME}: ${error instanceof Error ? error.message : error}`);
+		return false;
+	}
+
+	await client.quit();
+
+	terminal.fireActivity(`Erasing old ${REMOTE_CCP_FILENAME} on ${drive}:…`);
+	const eraStart = terminal.inputBuffer.length;
+	terminal.writeRaw(`ERA ${drive}:${REMOTE_CCP_FILENAME}\r`);
+	await terminal.waitForPrompt(eraStart, 8000);
+	await terminal.waitForIdle(300, 3000);
+	if (await terminal.hasFileOnDrive(drive, REMOTE_CCP_FILENAME)) {
+		terminal.fireActivity(`ERA didn't remove the old ${REMOTE_CCP_FILENAME} - leaving ${REMOTE_CCP_NEW_FILENAME} in place for inspection`);
+		return false;
+	}
+
+	terminal.fireActivity(`Renaming ${REMOTE_CCP_NEW_FILENAME} to ${REMOTE_CCP_FILENAME} on ${drive}:…`);
+	const renStart = terminal.inputBuffer.length;
+	terminal.writeRaw(`REN ${drive}:${REMOTE_CCP_FILENAME}=${drive}:${REMOTE_CCP_NEW_FILENAME}\r`);
+	await terminal.waitForPrompt(renStart, 8000);
+	await terminal.waitForIdle(300, 3000);
+
+	const updated = await terminal.hasFileOnDrive(drive, REMOTE_CCP_FILENAME);
+	terminal.fireActivity(updated
+		? `${REMOTE_CCP_FILENAME} updated on ${drive}:`
+		: `REN didn't produce ${REMOTE_CCP_FILENAME} - ${REMOTE_CCP_NEW_FILENAME} left in place for inspection`);
+	return updated;
+}
+
 /**
  * Launches an already-present REMOTCCP.COM on `drive` and waits for its
  * startup version byte. Returns undefined if it can't be confirmed
  * running (missing/declined install, or no response) rather than
  * throwing, so callers fall back to their CCP-command/XMODEM path.
  */
-export async function launchRemoteCcp(terminal: SerialTerminal, drive: string): Promise<RemoteCcpClient | undefined> {
+export async function launchRemoteCcp(terminal: SerialTerminal, drive: string, skipUpdateCheck = false): Promise<RemoteCcpClient | undefined> {
 	if (!await ensureRemoteCcpOnDrive(terminal, drive)) {
 		return undefined;
 	}
@@ -437,6 +508,21 @@ export async function launchRemoteCcp(terminal: SerialTerminal, drive: string): 
 		// every CCP prints the same number of bytes there.
 		const versionByte = await client.waitForStartup(command.length, 40000);
 		terminal.recordCpmVersion(versionByte);
+
+		// skipUpdateCheck guards the recursive relaunch below against
+		// looping forever if an update "succeeds" but the freshly
+		// relaunched .COM still reports itself as out of date.
+		if (!skipUpdateCheck && await client.needsUpdate()) {
+			terminal.fireActivity(`${REMOTE_CCP_FILENAME} on ${drive}: is out of date - updating…`);
+			const updated = await updateRemoteCcp(terminal, client, drive);
+			client.dispose();
+			if (!updated) {
+				terminal.fireActivity(`Remote CCP update failed - falling back to legacy method`);
+				return undefined;
+			}
+			return await launchRemoteCcp(terminal, drive, true);
+		}
+
 		return client;
 	} catch (error) {
 		terminal.fireActivity(`Remote CCP didn't respond on ${drive}: (${error instanceof Error ? error.message : error}) - falling back to legacy method`);

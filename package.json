@@ -511,7 +511,7 @@
     "vscode:prepublish": "npm run compile && npm run assemble",
     "compile": "tsc -p ./",
     "assemble": "npm run assemble-remote && npm run assemble-xmodem",
-    "assemble-remote": "cd remote && zasm remotccp.asm -o REMOTCCP.COM && zasm --target=ram -x remotccp.asm",
+    "assemble-remote": "cd remote && zasm -uwy remotccp.asm -o REMOTCCP.COM && zasm -uwy --target=ram -x remotccp.asm",
     "assemble-xmodem": "cd remote && zasm --asm8080 xmodem.asm -o XMODEM.COM && zasm --asm8080 --target=ram -x xmodem.asm",
     "watch": "tsc -watch -p ./",
     "rebuild-native": "electron-rebuild -v 43.8.13 -f -w @serialport/bindings",

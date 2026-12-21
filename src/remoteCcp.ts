@@ -1,5 +1,6 @@
 import { SerialLink } from './xmodem';
 import { TransferCancelledError } from './transferQueue';
+import { compressBlock, decompressBlock, COMPRESSION_MIN_VERSION } from './remoteCcpCompression';
 
 const ACK = 0x06;
 const NAK = 0x15;
@@ -7,6 +8,8 @@ const ETX = 0x03;
 const EOT = 0x04;
 const CR = 0x0d;
 const LF = 0x0a;
+
+const LATEST_REMOTCCP_VERSION = 1.2; 	// x.y when reported by REMOTCCP.COM's V function
 
 export interface RemoteCcpFile {
 	name: string;
@@ -155,6 +158,52 @@ export class RemoteCcpClient {
 		}
 	}
 
+	/**
+	 * Versions of REMOTCCP.COM predating the V command don't recognize it
+	 * at all and never reply - rather than let that surface as a timeout
+	 * error to callers, treat it as version 0.0 (older than anything
+	 * LATEST_REMOTCCP_VERSION will ever be), so needsUpdate() still
+	 * correctly triggers the update path instead of throwing.
+	 */
+	async version(): Promise<number> {
+		this.writeLine('V');
+		try {
+			const major = String.fromCharCode(await this.readByte());
+			await this.readByte();		// dot
+			const minor = String.fromCharCode(await this.readByte());
+			return parseFloat(`${major}.${minor}`);
+		} catch (error) {
+			return 0.0;
+		}
+	}
+
+	async needsUpdate(): Promise<boolean> {
+		const version = await this.getVersion();
+		return version < LATEST_REMOTCCP_VERSION;
+	}
+
+	private cachedVersion?: Promise<number>;
+
+	/**
+	 * Memoized version() - putFile()/getFile() each need to know whether
+	 * compression is negotiated, and a session commonly sends/receives many
+	 * files through one launchRemoteCcp() session (see
+	 * sendFileBatchViaRemoteCcp), so without caching every one of those
+	 * would cost its own round-trip 'V' query for a value that can't change
+	 * mid-session (it's a property of the .COM currently resident on the
+	 * device).
+	 */
+	private getVersion(): Promise<number> {
+		if (!this.cachedVersion) {
+			this.cachedVersion = this.version();
+		}
+		return this.cachedVersion;
+	}
+
+	private async supportsCompression(): Promise<boolean> {
+		return (await this.getVersion()) >= COMPRESSION_MIN_VERSION;
+	}
+
 	async currentDrive(): Promise<string> {
 		this.writeLine('DC');
 		const letter = await this.readByte();
@@ -262,7 +311,8 @@ export class RemoteCcpClient {
 		onProgress?: (bytesReceived: number) => void,
 		isCancelled?: () => boolean
 	): Promise<Buffer> {
-		this.writeLine(`FG${fileName}`);
+		const compressed = await this.supportsCompression();
+		this.writeLine(`${compressed ? 'CG' : 'FG'}${fileName}`);
 		const chunks: Buffer[] = [];
 		let totalBytes = 0;
 
@@ -278,11 +328,9 @@ export class RemoteCcpClient {
 				throw new Error(`Remote CCP gave up sending ${fileName} after too many errors`);
 			}
 
-			const hex = Buffer.concat([Buffer.from([first]), await this.readBytes(257, 10000)]).toString('ascii');
-			const data = Buffer.from(hex.slice(0, 256), 'hex');
-			const expectedChecksum = parseInt(hex.slice(256, 258), 16);
+			const data = compressed ? await this.readCompressedBlock(first) : await this.readPlainBlock(first);
 
-			if (checksum(data) === expectedChecksum) {
+			if (data) {
 				chunks.push(data);
 				totalBytes += data.length;
 				onProgress?.(totalBytes);
@@ -293,21 +341,100 @@ export class RemoteCcpClient {
 		}
 	}
 
+	/** Reads one FG-style block: `first` is its already-read first hex char. Returns undefined on a checksum mismatch. */
+	private async readPlainBlock(first: number): Promise<Buffer | undefined> {
+		const hex = Buffer.concat([Buffer.from([first]), await this.readBytes(257, 10000)]).toString('ascii');
+		const data = Buffer.from(hex.slice(0, 256), 'hex');
+		const expectedChecksum = parseInt(hex.slice(256, 258), 16);
+		return checksum(data) === expectedChecksum ? data : undefined;
+	}
+
 	/**
-	 * Writes a block's hex chars one at a time with a short pause between
-	 * each, rather than write()'s single unbroken burst. FP_BLOCK on the
-	 * device (remotccp.asm) decodes each hex char through RDBYT, a
+	 * Reads one CG block: `first` is the length field's already-read first
+	 * hex char. Reads the rest of the 4-hex-char length, that many raw
+	 * compressed bytes, then a 2-hex-char checksum - verified before
+	 * decompressing, since a corrupted compressed byte could otherwise
+	 * decode into a match referencing outside the block (see
+	 * remoteCcpCompression.ts's decompressBlock). Returns undefined on a
+	 * checksum mismatch or a malformed decompressed result, same as
+	 * readPlainBlock's checksum-mismatch case - either way the caller NAKs
+	 * and the device resends this block.
+	 *
+	 * The payload bytes on the wire substitute 127 for a real 0x00 byte -
+	 * see buildCompressedFrame's comment for why - so that's undone before
+	 * the checksum/decompress even see them.
+	 */
+	private async readCompressedBlock(first: number): Promise<Buffer | undefined> {
+		const lengthHex = Buffer.concat([Buffer.from([first]), await this.readBytes(3, 10000)]).toString('ascii');
+		const length = parseInt(lengthHex, 16);
+		const wireBytes = await this.readBytes(length, 10000);
+		const compressed = Buffer.from(wireBytes.map(b => b === 127 ? 0 : b));
+		const checksumHex = (await this.readBytes(2, 10000)).toString('ascii');
+		const expectedChecksum = parseInt(checksumHex, 16);
+		if (checksum(compressed) !== expectedChecksum) {
+			return undefined;
+		}
+		const hex = decompressBlock(Array.from(compressed));
+		return hex.length === 256 ? Buffer.from(hex, 'hex') : undefined;
+	}
+
+	/**
+	 * Writes a block's hex chars in small chunks with a short pause between
+	 * each chunk, rather than write()'s single unbroken burst. FP_BLOCK on
+	 * the device (remotccp.asm) decodes each hex char through RDBYT, a
 	 * busy-polled BDOS console read with no interrupt buffering - a full
 	 * 258-char block landing back-to-back can overrun that loop on slower
 	 * hardware and silently drop a byte, leaving the device blocked forever
 	 * waiting for a character that already went by (same tradeoff accepted
 	 * by writeRawPaced() in serialTerminal.ts, for the same reason).
+	 * Pacing by chunk instead of byte-at-a-time cuts the number of awaited
+	 * delays (and their event-loop/timer overhead) by `blockSize`x while
+	 * still bounding how much lands on the device between pauses.
 	 */
-	private async writeBlockPaced(text: string, charDelayMs = 3): Promise<void> {
-		for (const byte of Buffer.from(text, 'ascii')) {
-			this.link.write(Buffer.from([byte]));
-			await new Promise(resolve => setTimeout(resolve, charDelayMs));
+	private async writeBlockPaced(bytes: Buffer, blockSize = 20, blockDelayMs = 3): Promise<void> {
+		for (let offset = 0; offset < bytes.length; offset += blockSize) {
+			this.link.write(bytes.subarray(offset, offset + blockSize));
+			await new Promise(resolve => setTimeout(resolve, blockDelayMs));
 		}
+	}
+
+	/** FP-style block frame: 256 hex chars of data plus a 2-hex-char checksum. */
+	private buildPlainFrame(block: Buffer): Buffer {
+		const hex = block.toString('hex').toUpperCase() + toHex2(checksum(block));
+		return Buffer.from(hex, 'ascii');
+	}
+
+	/**
+	 * CP-style block frame: a 4-hex-char length (the device reads its high
+	 * byte then low byte, matching putFile's length field ordering with
+	 * CG_SEND on the device), that many raw compressed bytes, then a
+	 * 2-hex-char checksum of the *unshifted* compressed bytes - checksummed
+	 * separately from (and before) decompression on the receiving end, same
+	 * reasoning as readCompressedBlock's.
+	 *
+	 * The payload bytes themselves substitute 127 for any real 0x00 byte
+	 * (compressBlock's own comment explains why 0x7F - the only true value
+	 * that would otherwise clash with 127 - never occurs, freeing it up for
+	 * this) rather than sending 0x00 as-is: RDBYT on the device
+	 * (remotccp.asm) reads a byte via BDOS function 6's polling convention,
+	 * where a genuine 0x00 is indistinguishable from "nothing received
+	 * yet" and gets silently treated as the latter, hanging forever on the
+	 * first real NUL byte in the stream (compressBlock's literal encoding
+	 * legitimately produces 0x00 for a '0' hex digit). A flat +1 shift
+	 * would dodge that but push 0x7F up to 0x80 - RunCPM's own console
+	 * input masks incoming bytes to 7 bits, corrupting anything with the
+	 * top bit set, so the fix has to stay within 1-127 rather than shift
+	 * the whole range up. The length and checksum fields stay ASCII hex,
+	 * which was already safe from both problems (hex digits are always in
+	 * 0x30-0x46).
+	 */
+	private buildCompressedFrame(block: Buffer): Buffer {
+		const hex = block.toString('hex').toUpperCase();
+		const compressed = Buffer.from(compressBlock(hex));
+		const lengthHex = compressed.length.toString(16).toUpperCase().padStart(4, '0');
+		const checksumHex = toHex2(checksum(compressed));
+		const wireBytes = Buffer.from(compressed.map(b => b === 0 ? 127 : b));
+		return Buffer.concat([Buffer.from(lengthHex, 'ascii'), wireBytes, Buffer.from(checksumHex, 'ascii')]);
 	}
 
 	/** Writes `data` to `fileName` on the device, replacing it if it already exists. */
@@ -317,7 +444,8 @@ export class RemoteCcpClient {
 		onProgress?: (bytesSent: number) => void,
 		isCancelled?: () => boolean
 	): Promise<void> {
-		this.writeLine(`FP${fileName}`);
+		const compressed = await this.supportsCompression();
+		this.writeLine(`${compressed ? 'CP' : 'FP'}${fileName}`);
 
 		// F_DELETE/F_MAKE are real disk I/O and can take a while - wait for
 		// the device's explicit "file ready" ACK rather than guessing a
@@ -339,16 +467,29 @@ export class RemoteCcpClient {
 				throw new TransferCancelledError(fileName);
 			}
 			const block = padded.subarray(offset, offset + 128);
-			const hex = block.toString('hex').toUpperCase() + toHex2(checksum(block));
+			const frame = compressed ? this.buildCompressedFrame(block) : this.buildPlainFrame(block);
 
 			let acked = false;
 			let retries = 0;
 			while (!acked) {
-				await this.writeBlockPaced(hex);
-				// Generous budget: F_WRITE is real disk I/O, subject to the
-				// same occasional multi-second slowness as drive selects and
-				// file creation elsewhere in this protocol.
-				const response = await this.readByte(30000);
+				await this.writeBlockPaced(frame);
+				// Skip past anything that isn't a real ACK/NAK/ETX rather than
+				// treating it as "no response" - a stray byte here (line
+				// noise, or a device-side diagnostic marker) previously fell
+				// through all three checks below and silently resent the
+				// whole block without ever incrementing `retries`, so a
+				// single unexpected byte could turn into an unbounded resend
+				// storm. FG_WAIT in remotccp.asm already does the
+				// wait-for-a-recognized-byte version of this on the device
+				// side; this mirrors it on the host side.
+				let response: number;
+				do {
+					// Generous budget: F_WRITE is real disk I/O, subject to
+					// the same occasional multi-second slowness as drive
+					// selects and file creation elsewhere in this protocol.
+					response = await this.readByte(30000);
+				} while (response !== ACK && response !== NAK && response !== ETX);
+
 				if (response === ACK) {
 					acked = true;
 				} else if (response === NAK) {
@@ -356,7 +497,7 @@ export class RemoteCcpClient {
 					if (retries > 10) {
 						throw new Error(`Remote CCP: too many retries sending a block of ${fileName}`);
 					}
-				} else if (response === ETX) {
+				} else {
 					throw new Error(`Remote CCP aborted receiving ${fileName}`);
 				}
 			}
