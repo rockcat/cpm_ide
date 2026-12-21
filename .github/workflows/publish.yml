@@ -1,0 +1,44 @@
+# Publishes a locally built .vsix to the VS Code Marketplace using OIDC trusted publishing.
+#
+# The .vsix is built on a developer machine (it needs zasm, the untracked Z80 binaries and a
+# native serialport rebuild for VS Code's Electron), attached to a GitHub release, and this
+# workflow publishes that exact file. No PAT is stored anywhere.
+#
+# Marketplace setup: publisher "rockcat" -> Trusted Publishing -> policy for repo rockcat/cpm_ide,
+# workflow publish.yml, environment "marketplace".
+name: Publish to Marketplace
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag whose .vsix asset should be published (e.g. v0.3.8)
+        required: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download .vsix from release
+        run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.vsix' --dir dist
+
+      - name: Check exactly one .vsix
+        run: |
+          count=$(ls dist/*.vsix | wc -l)
+          if [ "$count" -ne 1 ]; then echo "Expected one .vsix on release $TAG, found $count"; exit 1; fi
+
+      - name: Publish
+        run: npx --yes @vscode/vsce@4.1.1 publish --oidc --packagePath dist/*.vsix
