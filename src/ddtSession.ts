@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { SerialTerminal } from './serialTerminal';
+import type { SerialConnection } from './serialConnection';
 import { parseListingFile } from './listingFile';
 
 /**
@@ -17,7 +18,7 @@ import { parseListingFile } from './listingFile';
  * only its response is treated as untrusted (the debugged program's own
  * until proven otherwise). See routeDdtResponse().
  */
-function isDdtResponseTrusted(terminal: SerialTerminal): boolean {
+function isDdtResponseTrusted(terminal: SerialConnection): boolean {
 	return terminal.ddtPending !== 'go';
 }
 
@@ -36,14 +37,14 @@ function isDdtResponseTrusted(terminal: SerialTerminal): boolean {
  * in the main terminal rather than being silently discarded by
  * resetDdtState().
  */
-export function flushDdtScanBuffer(terminal: SerialTerminal): void {
+export function flushDdtScanBuffer(terminal: SerialConnection): void {
 	if (terminal.ddtScanBuffer && !isDdtResponseTrusted(terminal)) {
 		terminal.fireData(terminal.ddtScanBuffer);
 	}
 }
 
 /** Clears all DDT session tracking fields - shared by every place a DDT session ends (CCP prompt reappearing, disconnect, or the manual endDdtSession()). Callers fire onDdtModeChanged/onDdtListingChanged themselves afterward, and should call flushDdtScanBuffer() first if any pending program output should be preserved. */
-export function resetDdtState(terminal: SerialTerminal): void {
+export function resetDdtState(terminal: SerialConnection): void {
 	terminal.ddtMode = false;
 	terminal.ddtPending = undefined;
 	terminal.ddtScanBuffer = '';
@@ -121,7 +122,7 @@ function ddtPromptPartialTailLength(buffer: string): number {
  * this is, so routeDdtResponse() knows both how to treat the response
  * (see isDdtResponseTrusted()) and what to do once it's complete.
  */
-function beginDdtCommand(terminal: SerialTerminal, command: string, kind: 'examine' | 'step' | 'go'): void {
+function beginDdtCommand(terminal: SerialConnection, command: string, kind: 'examine' | 'step' | 'go'): void {
 	terminal.ddtPending = kind;
 	terminal.ddtScanBuffer = '';
 	terminal.ddtPendingEcho = command;
@@ -201,7 +202,7 @@ export function goDdt(terminal: SerialTerminal, bp1?: string, bp2?: string): voi
  * back - would fall through to the untrusted-by-default handling below
  * and land in the main terminal.
  */
-export function routeDdtResponse(terminal: SerialTerminal, text: string): void {
+export function routeDdtResponse(terminal: SerialConnection, text: string): void {
 	if (!terminal.ddtPending) {
 		terminal.fireData(text);
 		return;

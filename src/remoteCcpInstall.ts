@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { SerialTerminal } from './serialTerminal';
-import { REMOTE_CCP_FILENAME } from './serialTerminal';
+import { REMOTE_CCP_FILENAME } from './remoteCcpNames';
 import { remoteCcpHomeDrive } from './deviceType';
 import { toIntelHex } from './intelHex';
 import { SerialSession, sendFiles } from './slide-ts';
