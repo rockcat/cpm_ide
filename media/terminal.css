@@ -193,6 +193,9 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
   }
   50%, 100% { background: transparent; }
 }
+/* Characters written with the blink attribute. */
+.term-blink { animation: term-text-blink 1s steps(1) infinite; }
+@keyframes term-text-blink { 50%, 100% { color: transparent; } }
 /* Fills whatever vertical space #output-wrap doesn't need once it's been
    shrunk to its exact-fit height (see terminal.js's applyTerminalSize) -
    flex:1/min-height:0 here is what lets #activity-log grow into that

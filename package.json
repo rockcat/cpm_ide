@@ -519,6 +519,7 @@
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src --ext ts",
     "test": "node ./out/test/runTest.js",
+    "test:terminal": "node --test \"test/**/*.test.mjs\"",
     "publish": "npx @vscode/vsce login rockcat && npx @vscode/vsce publish"
   },
   "devDependencies": {

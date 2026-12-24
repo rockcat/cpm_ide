@@ -1,4 +1,5 @@
 import { DEFAULT_ATTRS } from '../screenBuffer.js';
+import { toGlyph } from './cp437.js';
 
 // The "None" emulation: no escape-sequence interpretation at all - a plain
 // teletype. It also doubles as the base class for real emulations, which
@@ -21,8 +22,7 @@ export class TerminalEmulation {
         this.screen.setPosition(this.screen.cursorRow, Math.min(this.screen.cols - 1, (Math.floor(this.screen.cursorCol / 8) + 1) * 8));
         return true;
       case 0x0A:
-        this.screen.cursorRow++;
-        if (this.screen.cursorRow >= this.screen.rows) { this.screen.scrollUp(); this.screen.cursorRow = this.screen.rows - 1; }
+        this.screen.lineFeed(this.currentAttrs);
         return true;
       case 0x0D:
         this.screen.cursorCol = 0;
@@ -32,16 +32,27 @@ export class TerminalEmulation {
         return true;
       default:
         // Any other control code (including ESC, 0x1B) is silently
-        // swallowed rather than rendered as garbage.
-        return code < 0x20;
+        // swallowed rather than rendered as garbage. So is DEL, which
+        // terminals ignore (it was used as padding).
+        return code < 0x20 || code === 0x7F;
     }
+  }
+
+  /** Draws one received character with the current attributes. */
+  print(ch) {
+    this.screen.putChar(toGlyph(ch), this.currentAttrs);
+  }
+
+  /** Changes some of the current attributes, keeping the rest. */
+  updateAttrs(changes) {
+    this.currentAttrs = Object.freeze({ ...this.currentAttrs, ...changes });
   }
 
   processInput(text) {
     for (const ch of text) {
       const code = ch.charCodeAt(0);
       if (this.handleBasicControl(code)) continue;
-      this.screen.putChar(ch, this.currentAttrs);
+      this.print(ch);
     }
   }
 

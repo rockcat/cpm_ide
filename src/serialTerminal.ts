@@ -456,7 +456,9 @@ export class SerialTerminal {
 		if (this.traceEnabled()) {
 			this.log.appendLine(`[${new Date().toISOString()}] RX ${formatHexDump(data)}`);
 		}
-		const text = data.toString();
+		// One character per byte: device output isn't UTF-8, and decoding it as
+		// such turns 8-bit characters (box drawing etc.) into U+FFFD.
+		const text = data.toString('latin1');
 		this.inputBuffer += text;
 		this.lastDataTime = Date.now();
 		this._onRawData.fire({ generation: this.connectionGeneration, data });

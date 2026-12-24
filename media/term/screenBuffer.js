@@ -7,7 +7,13 @@
 // frozen attrs object, which render() exploits to group runs into one <span>
 // without a deep-equality check.
 
-export const DEFAULT_ATTRS = Object.freeze({ fg: null, bg: null, bold: false, underline: false, reverse: false });
+export const DEFAULT_ATTRS = Object.freeze({ fg: null, bg: null, bold: false, underline: false, reverse: false, blink: false });
+
+// Erased/scrolled-in cells keep only the current background color: carrying
+// reverse/underline/blink over would paint stripes across blank areas.
+function blankAttrs(attrs) {
+  return attrs.bg == null ? DEFAULT_ATTRS : Object.freeze({ ...DEFAULT_ATTRS, bg: attrs.bg });
+}
 
 // Lines pushed off the top of the live grid, kept around so the user can
 // scroll back through recent output instead of losing it. Capped so the DOM
@@ -31,7 +37,9 @@ const DEFAULT_BG_CSS = 'var(--vscode-terminal-background, #1e1e1e)';
 // direct style-property assignment isn't a CSP-restricted surface.
 function applyCellStyle(style, attrs) {
   if (attrs === DEFAULT_ATTRS) return;
-  let fgCss = (attrs.fg == null ? null : PALETTE[attrs.fg]) ?? DEFAULT_FG_CSS;
+  // Bold selects the bright version of a color, as on PC text displays.
+  const fg = attrs.bold && attrs.fg != null && attrs.fg < 8 ? attrs.fg + 8 : attrs.fg;
+  let fgCss = (fg == null ? null : PALETTE[fg]) ?? DEFAULT_FG_CSS;
   let bgCss = (attrs.bg == null ? null : PALETTE[attrs.bg]) ?? DEFAULT_BG_CSS;
   if (attrs.reverse) { const t = fgCss; fgCss = bgCss; bgCss = t; }
   if (fgCss !== DEFAULT_FG_CSS) style.color = fgCss;
@@ -61,6 +69,11 @@ export class ScreenBuffer {
     this.grid = Array.from({ length: rows }, () => this._blankRow());
     this.cursorRow = 0;
     this.cursorCol = 0;
+    this.cursorVisible = true;
+    this.autoWrap = true;
+    this.savedCursor = { row: 0, col: 0 };
+    this.scrollTop = 0;
+    this.scrollBottom = rows - 1;
   }
 
   clear() {
@@ -70,33 +83,106 @@ export class ScreenBuffer {
 
   putChar(ch, attrs = DEFAULT_ATTRS) {
     if (this.cursorCol >= this.cols) {
+      if (!this.autoWrap) return;
       this.cursorCol = 0;
-      this.cursorRow++;
-      if (this.cursorRow >= this.rows) { this.scrollUp(); this.cursorRow = this.rows - 1; }
+      this.lineFeed(attrs);
     }
     this.grid[this.cursorRow][this.cursorCol] = { ch, attrs };
     this.cursorCol++;
   }
 
-  scrollUp() {
-    const departingRow = this.grid.shift();
+  /** Moves down one row, scrolling when on the bottom row of the scroll region. */
+  lineFeed(attrs = DEFAULT_ATTRS) {
+    if (this.cursorRow === this.scrollBottom) this.scrollUp(attrs);
+    else if (this.cursorRow < this.rows - 1) this.cursorRow++;
+  }
+
+  /** Moves up one row, scrolling when on the top row of the scroll region. */
+  reverseLineFeed(attrs = DEFAULT_ATTRS) {
+    if (this.cursorRow === this.scrollTop) this.scrollDown(attrs);
+    else if (this.cursorRow > 0) this.cursorRow--;
+  }
+
+  /** Limits scrolling to rows top..bottom (0-based, inclusive); an invalid range restores the full screen. */
+  setScrollRegion(top, bottom) {
+    const valid = top >= 0 && bottom < this.rows && top < bottom;
+    this.scrollTop = valid ? top : 0;
+    this.scrollBottom = valid ? bottom : this.rows - 1;
+  }
+
+  // Removes row `at` and adds a blank one at the bottom of the scroll region.
+  _removeRow(at, attrs) {
+    const [removed] = this.grid.splice(at, 1);
+    this.grid.splice(this.scrollBottom, 0, this._blankRow(blankAttrs(attrs)));
+    return removed;
+  }
+
+  // Inserts a blank row `at`, dropping the bottom row of the scroll region.
+  _insertRow(at, attrs) {
+    this.grid.splice(this.scrollBottom, 1);
+    this.grid.splice(at, 0, this._blankRow(blankAttrs(attrs)));
+  }
+
+  scrollUp(attrs = DEFAULT_ATTRS) {
+    const departingRow = this._removeRow(this.scrollTop, attrs);
+    // Only whole-screen scrolling is session history; a region scroll is
+    // just a full-screen program updating part of its display.
+    if (this.scrollTop !== 0 || this.scrollBottom !== this.rows - 1) return;
     let trimEnd = departingRow.length;
     while (trimEnd > 0 && departingRow[trimEnd - 1].ch === ' ' && departingRow[trimEnd - 1].attrs === DEFAULT_ATTRS) {
       trimEnd--;
     }
     this.scrollback.push(departingRow.slice(0, trimEnd));
     if (this.scrollback.length > MAX_SCROLLBACK) this.scrollback.shift();
-    this.grid.push(this._blankRow());
   }
 
-  scrollDown() {
-    this.grid.pop();
-    this.grid.unshift(this._blankRow());
+  scrollDown(attrs = DEFAULT_ATTRS) {
+    this._insertRow(this.scrollTop, attrs);
   }
+
+  _linesBelowCursor(n) {
+    const inRegion = this.cursorRow >= this.scrollTop && this.cursorRow <= this.scrollBottom;
+    return inRegion ? Math.min(n, this.scrollBottom - this.cursorRow + 1) : 0;
+  }
+
+  /** Inserts blank lines at the cursor, pushing the lines below it down. */
+  insertLines(n = 1, attrs = DEFAULT_ATTRS) {
+    for (let i = this._linesBelowCursor(n); i > 0; i--) this._insertRow(this.cursorRow, attrs);
+  }
+
+  /** Deletes lines at the cursor, pulling the lines below it up. */
+  deleteLines(n = 1, attrs = DEFAULT_ATTRS) {
+    for (let i = this._linesBelowCursor(n); i > 0; i--) this._removeRow(this.cursorRow, attrs);
+  }
+
+  _blankCells(n, attrs) {
+    const blank = blankAttrs(attrs);
+    return Array.from({ length: n }, () => ({ ch: ' ', attrs: blank }));
+  }
+
+  insertChars(n = 1, attrs = DEFAULT_ATTRS) {
+    const row = this.grid[this.cursorRow];
+    row.splice(this.cursorCol, 0, ...this._blankCells(Math.min(n, this.cols - this.cursorCol), attrs));
+    row.length = this.cols;
+  }
+
+  deleteChars(n = 1, attrs = DEFAULT_ATTRS) {
+    const count = Math.min(n, this.cols - this.cursorCol);
+    const row = this.grid[this.cursorRow];
+    row.splice(this.cursorCol, count);
+    row.push(...this._blankCells(count, attrs));
+  }
+
+  eraseChars(n = 1, attrs = DEFAULT_ATTRS) {
+    this._eraseCells(this.cursorCol, Math.min(this.cols, this.cursorCol + n), attrs);
+  }
+
+  saveCursor() { this.savedCursor = { row: this.cursorRow, col: this.cursorCol }; }
+  restoreCursor() { this.setPosition(this.savedCursor.row, this.savedCursor.col); }
 
   moveUp(n = 1) { this.cursorRow = Math.max(0, this.cursorRow - n); }
   moveDown(n = 1) { this.cursorRow = Math.min(this.rows - 1, this.cursorRow + n); }
-  moveLeft(n = 1) { this.cursorCol = Math.max(0, this.cursorCol - n); }
+  moveLeft(n = 1) { this.cursorCol = Math.max(0, Math.min(this.cols - 1, this.cursorCol) - n); }
   moveRight(n = 1) { this.cursorCol = Math.min(this.cols - 1, this.cursorCol + n); }
 
   setPosition(row, col) {
@@ -106,31 +192,31 @@ export class ScreenBuffer {
 
   home() { this.setPosition(0, 0); }
 
-  eraseToEndOfLine(attrs = DEFAULT_ATTRS) {
-    for (let c = this.cursorCol; c < this.cols; c++) this.grid[this.cursorRow][c] = { ch: ' ', attrs };
+  _eraseCells(from, to, attrs) {
+    const blank = blankAttrs(attrs);
+    for (let c = from; c < to; c++) this.grid[this.cursorRow][c] = { ch: ' ', attrs: blank };
   }
 
-  eraseToStartOfLine(attrs = DEFAULT_ATTRS) {
-    for (let c = 0; c <= this.cursorCol; c++) this.grid[this.cursorRow][c] = { ch: ' ', attrs };
+  _eraseRows(from, to, attrs) {
+    const blank = blankAttrs(attrs);
+    for (let r = from; r < to; r++) this.grid[r] = this._blankRow(blank);
   }
 
-  eraseLine(attrs = DEFAULT_ATTRS) {
-    this.grid[this.cursorRow] = this._blankRow(attrs);
-  }
+  eraseToEndOfLine(attrs = DEFAULT_ATTRS) { this._eraseCells(this.cursorCol, this.cols, attrs); }
+  eraseToStartOfLine(attrs = DEFAULT_ATTRS) { this._eraseCells(0, Math.min(this.cols, this.cursorCol + 1), attrs); }
+  eraseLine(attrs = DEFAULT_ATTRS) { this._eraseCells(0, this.cols, attrs); }
 
   eraseToEndOfScreen(attrs = DEFAULT_ATTRS) {
     this.eraseToEndOfLine(attrs);
-    for (let r = this.cursorRow + 1; r < this.rows; r++) this.grid[r] = this._blankRow(attrs);
+    this._eraseRows(this.cursorRow + 1, this.rows, attrs);
   }
 
   eraseToStartOfScreen(attrs = DEFAULT_ATTRS) {
     this.eraseToStartOfLine(attrs);
-    for (let r = 0; r < this.cursorRow; r++) this.grid[r] = this._blankRow(attrs);
+    this._eraseRows(0, this.cursorRow, attrs);
   }
 
-  eraseScreen(attrs = DEFAULT_ATTRS) {
-    for (let r = 0; r < this.rows; r++) this.grid[r] = this._blankRow(attrs);
-  }
+  eraseScreen(attrs = DEFAULT_ATTRS) { this._eraseRows(0, this.rows, attrs); }
 
   // Text runs sharing the same attrs reference collapse into one plain text
   // node (the common case); a run needs its own <span> only when it carries
@@ -164,14 +250,18 @@ export class ScreenBuffer {
     const span = document.createElement('span');
     span.textContent = text;
     applyCellStyle(span.style, attrs);
+    if (attrs.blink) span.classList.add('term-blink');
     return span;
   }
 
   render(outEl, autoScroll = true) {
     const frag = document.createDocumentFragment();
+    // After printing in the last column the cursor waits there for the next
+    // character before wrapping.
+    const visibleCol = this.cursorVisible ? Math.min(this.cursorCol, this.cols - 1) : -1;
     const rows = [
       ...this.scrollback.map(row => ({ row, cursorCol: -1 })),
-      ...this.grid.map((row, r) => ({ row, cursorCol: r === this.cursorRow ? this.cursorCol : -1 })),
+      ...this.grid.map((row, r) => ({ row, cursorCol: r === this.cursorRow ? visibleCol : -1 })),
     ];
     rows.forEach(({ row, cursorCol }, i) => {
       this._appendRow(frag, row, cursorCol);
