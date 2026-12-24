@@ -44,7 +44,6 @@ function applyCellStyle(style, attrs) {
   if (attrs.reverse) { const t = fgCss; fgCss = bgCss; bgCss = t; }
   if (fgCss !== DEFAULT_FG_CSS) style.color = fgCss;
   if (bgCss !== DEFAULT_BG_CSS) style.background = bgCss;
-  if (attrs.bold) style.fontWeight = 'bold';
   if (attrs.underline) style.textDecoration = 'underline';
 }
 
@@ -250,6 +249,7 @@ export class ScreenBuffer {
     const span = document.createElement('span');
     span.textContent = text;
     applyCellStyle(span.style, attrs);
+    if (attrs.bold) span.classList.add('term-bold');
     if (attrs.blink) span.classList.add('term-blink');
     return span;
   }
