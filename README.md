@@ -196,24 +196,25 @@ Remote CCP (`remote/remotccp.asm`, see `specs/Remote CCP Specification.md`) is a
 - **extension.ts** - Extension entry point: command registration and connection-status UI
 - **dragAndDrop.ts** - Drag-and-drop controllers for the CP/M Files/Local Files panels (both directions)
 - **transferPrompts.ts** - Target-drive picker prompts shared by uploads, whether triggered by a command or a drop
-- **serialTerminal.ts** - Serial port lifecycle, low-level I/O primitives (write/read/prompt-wait), and the public API the rest of the extension calls - most actual transfer/debug logic lives in the modules below, which it delegates to
+- **serialConnection.ts** - Serial port lifecycle and low-level I/O primitives (write/read/prompt-wait), on top of **serialTerminalEvents.ts** (its events) and **serialPortSettings.ts** (port options)
+- **serialTerminal.ts** - The public API the rest of the extension calls - most actual transfer/debug logic lives in the modules below, which it delegates to
 - **fileTransferSend.ts** / **fileTransferReceive.ts** - Upload/download orchestration across the three transfer protocols, plus drive/file scanning
 - **fileDelete.ts** - Remote file deletion via the CCP's `ERA` command
 - **transferProtocol.ts** / **transferAvailability.ts** - Per-protocol identity/availability (`REMOTCCP.COM`/`XMODEM.COM`/`SLIDECPM.COM`/`SLIDE.COM`): what each is called, whether it's usable right now, and how it's launched
-- **remoteCcpInstall.ts** / **remoteCcpBootstrap.ts** - Remote CCP's five-strategy self-install (Slide, XMODEM, ED, Intel HEX via `PIP`, raw binary via `PIP`) and session launch
+- **remoteCcpInstall.ts** / **remoteCcpInstallEd.ts** / **remoteCcpBootstrap.ts** - Remote CCP's five-strategy self-install (Slide, XMODEM, ED, Intel HEX via `PIP`, raw binary via `PIP`) and session launch
 - **ddtSession.ts** - The DDT debug session state machine (command/response routing, Step/Go tracking) and launch
 - **deviceType.ts** - Small device-type-driven helpers (`cpmIde.deviceType`, Remote CCP's home drive) shared across the modules above
 - **serialTerminalPanel.ts** - Webview host for the interactive terminal panel
 - **debugPanel.ts** - Webview host for the DDT Debug panel (registers/flags, source listing, Step/Step Over/Go/Restart/End Session)
 - **listingFile.ts** - Parses an assembler `.lst` file into address-to-source-line entries for the DDT Debug panel's listing view
-- **remoteCcp.ts** - Client for the Remote CCP protocol (drive/file listing, get/put)
+- **remoteCcp.ts** / **remoteCcpFraming.ts** - Client for the Remote CCP protocol (drive/file listing, get/put) and its block format
 - **xmodem.ts** - XMODEM protocol implementation (128-byte checksum variant) and the shared `SerialLink` abstraction used by all transfer protocols
 - **slide-ts/** - Windowed, CRC16, multi-file Slide transfer protocol, including the escaping-capability negotiation (`protocol.ts`, `send.ts`, `recv.ts`)
 - **transferQueue.ts** - Queues/serializes background transfers so only one touches the wire at a time, and tracks their progress for the Transfers view
 - **fileExplorer.ts** / **localFileExplorer.ts** - Tree view providers for the remote CP/M files and local workspace files
 - **build.ts** - Build system integration for the assembler, compiler, and Makefile-driven builds
-- **remote/remotccp.asm** - The Z80 assembly source for the on-device Remote CCP helper (assembled to `remote/remotccp.com`, bundled with the extension)
-- **media/** - Webview UI for the terminal panel (`terminal.html`/`.js`/`.css`) and the DDT Debug panel (`debug.html`/`.js`/`.css`)
+- **remote/remotccp.asm** - The Z80 assembly source for the on-device Remote CCP helper (assembled to `remote/remotccp.com`, bundled with the extension). It includes its parts from `remote/remotccp/`; the XMODEM and SLIDE sources are laid out the same way
+- **media/** - Webview UI for the terminal panel (`terminal.html`/`.js`/`.css`, with the terminal emulations in `term/emulation/`) and the DDT Debug panel (`debug.html`/`.js`/`.css`)
 
 ## File Transfer Protocols
 
@@ -256,6 +257,9 @@ npm run watch
 
 # Run tests
 npm run test
+
+# Terminal emulation tests only (no VS Code needed)
+npm run test:terminal
 
 # Create .vsix package
 npx @vscode/vsce package
