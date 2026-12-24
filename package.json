@@ -410,9 +410,10 @@
             "enum": [
               "None",
               "Vt52",
-              "ANSI"
+              "ANSI",
+              "CCP/M-86"
             ],
-            "description": "Terminal emulation used to interpret incoming escape sequences and encode special keystrokes (arrows, etc.). None does no escape interpretation."
+            "description": "Terminal emulation used to interpret incoming escape sequences and encode special keystrokes (arrows, etc.). CCP/M-86 is the Concurrent CP/M-86 color console (a VT52 superset). None does no escape interpretation."
           },
           "cpmIde.transferApplication": {
             "type": "string",

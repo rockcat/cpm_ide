@@ -9,7 +9,7 @@ A VS Code extension for CP/M application development with an integrated serial t
 ### 🔌 Integrated Serial Terminal
 
 - Configurable serial connection: port, baud rate, data bits, stop bits, parity, and flow control (none/Xon-Xoff/RTS-CTS) - the port dropdown lists available ports in natural sorted order (`COM2` before `COM10`)
-- Fixed-grid terminal display (80x25, 64x16, 40x24, 52x24) with selectable VT52/ANSI/None emulation, an adjustable text color and font, and a "Force caps" input mode
+- Fixed-grid terminal display (80x25, 64x16, 40x24, 52x24) with selectable VT52/ANSI/CCP/M-86 (with color)/None emulation, an adjustable text color and font, and a "Force caps" input mode
 - Automatic detection of CP/M command prompts, including CP/M 3/MP/M's optional user-area digit (`A>`, `B2>`, `A15>`, etc.)
 - Detects and displays the connected device's CP/M version (e.g. "CP/M 2.2") once it's learned from a Remote CCP session
 - Optional TX/RX hex-dump logging to a dedicated output channel, for diagnosing comms issues
@@ -109,7 +109,7 @@ Configure the extension via VS Code settings:
 | `cpmIde.textColor` | Terminal output text color (also settable via the color picker next to "Force caps") |
 | `cpmIde.fontFamily` | Terminal font override; leave empty to use the editor font |
 | `cpmIde.terminalSize` | Fixed character grid for the terminal display; font size scales to fit it |
-| `cpmIde.emulation` | Terminal escape-sequence handling: `None` (plain teletype), `Vt52` (default), or `ANSI` |
+| `cpmIde.emulation` | Terminal escape-sequence handling: `None` (plain teletype), `Vt52` (default), `ANSI`, or `CCP/M-86` (Concurrent CP/M-86 console: VT52 plus color, video attributes and line editing) |
 | `cpmIde.transferApplication` | Which protocol automatic transfers use: `REMOTCCP.COM` (default), `SLIDECPM.COM`, `SLIDE.COM`, or `XMODEM.COM`. `SLIDE.COM` is microBeast-only, must already be installed on the device (no auto-copy from `A:`), and only works at 19,200 baud |
 | `cpmIde.deviceType` | Selects device-specific behavior after installing Remote CCP; `Generic` by default, with extra handling for a few named boards (e.g. `microBeast`) |
 | `cpmIde.autoWrite` | microBeast-specific: runs its `A:WRITE` step automatically after Remote CCP install |
