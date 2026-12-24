@@ -1,6 +1,7 @@
 import { SerialLink } from './xmodem';
 import { TransferCancelledError } from './transferQueue';
-import { compressBlock, decompressBlock, COMPRESSION_MIN_VERSION } from './remoteCcpCompression';
+import { decompressBlock, COMPRESSION_MIN_VERSION } from './remoteCcpCompression';
+import { buildCompressedFrame, buildPlainFrame, checksum, padTo128, stripTrailingCtrlZ } from './remoteCcpFraming';
 
 const ACK = 0x06;
 const NAK = 0x15;
@@ -386,7 +387,7 @@ export class RemoteCcpClient {
 	 * 258-char block landing back-to-back can overrun that loop on slower
 	 * hardware and silently drop a byte, leaving the device blocked forever
 	 * waiting for a character that already went by (same tradeoff accepted
-	 * by writeRawPaced() in serialTerminal.ts, for the same reason).
+	 * by writeRawPaced() in serialConnection.ts, for the same reason).
 	 * Pacing by chunk instead of byte-at-a-time cuts the number of awaited
 	 * delays (and their event-loop/timer overhead) by `blockSize`x while
 	 * still bounding how much lands on the device between pauses.
@@ -396,45 +397,6 @@ export class RemoteCcpClient {
 			this.link.write(bytes.subarray(offset, offset + blockSize));
 			await new Promise(resolve => setTimeout(resolve, blockDelayMs));
 		}
-	}
-
-	/** FP-style block frame: 256 hex chars of data plus a 2-hex-char checksum. */
-	private buildPlainFrame(block: Buffer): Buffer {
-		const hex = block.toString('hex').toUpperCase() + toHex2(checksum(block));
-		return Buffer.from(hex, 'ascii');
-	}
-
-	/**
-	 * CP-style block frame: a 4-hex-char length (the device reads its high
-	 * byte then low byte, matching putFile's length field ordering with
-	 * CG_SEND on the device), that many raw compressed bytes, then a
-	 * 2-hex-char checksum of the *unshifted* compressed bytes - checksummed
-	 * separately from (and before) decompression on the receiving end, same
-	 * reasoning as readCompressedBlock's.
-	 *
-	 * The payload bytes themselves substitute 127 for any real 0x00 byte
-	 * (compressBlock's own comment explains why 0x7F - the only true value
-	 * that would otherwise clash with 127 - never occurs, freeing it up for
-	 * this) rather than sending 0x00 as-is: RDBYT on the device
-	 * (remotccp.asm) reads a byte via BDOS function 6's polling convention,
-	 * where a genuine 0x00 is indistinguishable from "nothing received
-	 * yet" and gets silently treated as the latter, hanging forever on the
-	 * first real NUL byte in the stream (compressBlock's literal encoding
-	 * legitimately produces 0x00 for a '0' hex digit). A flat +1 shift
-	 * would dodge that but push 0x7F up to 0x80 - RunCPM's own console
-	 * input masks incoming bytes to 7 bits, corrupting anything with the
-	 * top bit set, so the fix has to stay within 1-127 rather than shift
-	 * the whole range up. The length and checksum fields stay ASCII hex,
-	 * which was already safe from both problems (hex digits are always in
-	 * 0x30-0x46).
-	 */
-	private buildCompressedFrame(block: Buffer): Buffer {
-		const hex = block.toString('hex').toUpperCase();
-		const compressed = Buffer.from(compressBlock(hex));
-		const lengthHex = compressed.length.toString(16).toUpperCase().padStart(4, '0');
-		const checksumHex = toHex2(checksum(compressed));
-		const wireBytes = Buffer.from(compressed.map(b => b === 0 ? 127 : b));
-		return Buffer.concat([Buffer.from(lengthHex, 'ascii'), wireBytes, Buffer.from(checksumHex, 'ascii')]);
 	}
 
 	/** Writes `data` to `fileName` on the device, replacing it if it already exists. */
@@ -467,7 +429,7 @@ export class RemoteCcpClient {
 				throw new TransferCancelledError(fileName);
 			}
 			const block = padded.subarray(offset, offset + 128);
-			const frame = compressed ? this.buildCompressedFrame(block) : this.buildPlainFrame(block);
+			const frame = compressed ? buildCompressedFrame(block) : buildPlainFrame(block);
 
 			let acked = false;
 			let retries = 0;
@@ -506,35 +468,4 @@ export class RemoteCcpClient {
 
 		this.link.write(Buffer.from([EOT]));
 	}
-}
-
-function checksum(data: Buffer): number {
-	let sum = 0;
-	for (const byte of data) {
-		sum = (sum + byte) & 0xff;
-	}
-	return sum;
-}
-
-function toHex2(byte: number): string {
-	return byte.toString(16).toUpperCase().padStart(2, '0');
-}
-
-function padTo128(data: Buffer): Buffer {
-	const remainder = data.length % 128;
-	if (remainder === 0) {
-		return data;
-	}
-	const out = Buffer.alloc(data.length + (128 - remainder), 0x1a);
-	data.copy(out, 0);
-	return out;
-}
-
-/** Same trailing-padding strip as XModem.receive() - see getFile()'s comment. */
-function stripTrailingCtrlZ(data: Buffer): Buffer {
-	let endIdx = data.length - 1;
-	while (endIdx >= 0 && data[endIdx] === 0x1a) {
-		endIdx--;
-	}
-	return data.subarray(0, endIdx + 1);
 }
