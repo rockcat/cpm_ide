@@ -291,7 +291,7 @@ function playWebviewBeep() {
         sendToDevice('\r');
       } else if (e.key === 'Backspace') {
         e.preventDefault();
-        sendToDevice('\b');
+        sendToDevice(encodeEditingKey($('editing-keys').value, e.key, emulation));
       } else if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         // Raw ESC byte - universal across emulations (like Enter/Backspace
         // above), not an emulation-specific cursor-key sequence. Needed for

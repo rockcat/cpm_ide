@@ -12,6 +12,13 @@ test('WordStar mode sends control keys and never an escape sequence, in every em
   }
 });
 
+test('Backspace erases to the left in either mode', () => {
+  for (const name of EMULATIONS) {
+    assert.equal(encodeEditingKey('wordstar', 'Backspace', createEmulation(name, {})), '\x7F');
+    assert.equal(encodeEditingKey('terminal', 'Backspace', createEmulation(name, {})), '\b');
+  }
+});
+
 test('terminal mode, the default, sends the emulation\'s own sequences', () => {
   for (const mode of ['terminal', '', undefined]) {
     assert.equal(encodeEditingKey(mode, 'Delete', createEmulation('ANSI', {})), '\x1B[3~');

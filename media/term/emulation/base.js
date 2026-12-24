@@ -57,8 +57,8 @@ export class TerminalEmulation {
   }
 
   /** Returns the bytes to send for a special (non-printable) key, or null for no-op. */
-  encodeKey(_key, _event) {
-    return null;
+  encodeKey(key) {
+    return key === 'Backspace' ? '\b' : null;
   }
 
   /** Resets SGR/escape-parser state - called alongside clearing the screen buffer, so stale colors/bold or a half-parsed escape sequence don't survive a reset. */

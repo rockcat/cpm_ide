@@ -11,6 +11,7 @@ export const EDITING_KEY_MODES = [
 const ctrl = letter => String.fromCharCode(letter.charCodeAt(0) - 64);
 
 const WORDSTAR_KEYS = {
+  Backspace: '\x7F', // DEL erases to the left; Ctrl+H only moves the cursor left
   ArrowUp: ctrl('E'),
   ArrowDown: ctrl('X'),
   ArrowLeft: ctrl('S'),

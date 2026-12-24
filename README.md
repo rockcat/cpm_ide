@@ -110,7 +110,7 @@ Configure the extension via VS Code settings:
 | `cpmIde.fontFamily` | Terminal font override; leave empty to use the editor font |
 | `cpmIde.terminalSize` | Fixed character grid for the terminal display; font size scales to fit it |
 | `cpmIde.emulation` | Terminal escape-sequence handling: `None` (plain teletype), `Vt52` (default), `ANSI`, or `CCP/M-86` (Concurrent CP/M-86 console: VT52 plus color, video attributes and line editing) |
-| `cpmIde.editingKeys` | What the arrow, Home, End, Insert, Delete and Page keys send: `terminal` (default, the emulation's escape sequences) or `wordstar` (control keys such as Ctrl+E/X/S/D, for Turbo Pascal, WordStar and similar editors) |
+| `cpmIde.editingKeys` | What the arrow, Home, End, Insert, Delete and Page keys send: `terminal` (default, the emulation's escape sequences) or `wordstar` (control keys such as Ctrl+E/X/S/D, for Turbo Pascal, WordStar and similar editors). In `wordstar` mode Backspace sends DEL instead of Ctrl+H |
 | `cpmIde.transferApplication` | Which protocol automatic transfers use: `REMOTCCP.COM` (default), `SLIDECPM.COM`, `SLIDE.COM`, or `XMODEM.COM`. `SLIDE.COM` is microBeast-only, must already be installed on the device (no auto-copy from `A:`), and only works at 19,200 baud |
 | `cpmIde.deviceType` | Selects device-specific behavior after installing Remote CCP; `Generic` by default, with extra handling for a few named boards (e.g. `microBeast`) |
 | `cpmIde.autoWrite` | microBeast-specific: runs its `A:WRITE` step automatically after Remote CCP install |
