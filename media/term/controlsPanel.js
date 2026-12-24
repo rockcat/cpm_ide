@@ -1,5 +1,6 @@
 import { $ } from './dom.js';
 import { EMULATIONS } from './emulation/index.js';
+import { EDITING_KEY_MODES } from './editingKeys.js';
 
 export const BAUD_RATES = [300, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200];
 export const DATA_BITS = [5, 6, 7, 8];
@@ -67,6 +68,7 @@ export function applyInitialSettings(settings) {
   populateSelect('termsize', TERMINAL_SIZES, settings.terminalSize);
   populateSelect('device-type', DEVICE_TYPES, settings.deviceType);
   populateSelect('emulation', EMULATIONS, settings.emulation);
+  populateSelect('editing-keys', EDITING_KEY_MODES, settings.editingKeys, m => m.label);
   populateSelect('transferapplication', transferAppsFor(settings.deviceType), settings.transferApplication);
   $('trace-toggle').checked = !!settings.enableSerialTrace;
   $('force-caps').checked = !!settings.forceCapitals;
@@ -112,6 +114,7 @@ export function wireControlListeners({ saveSetting, onTermSizeChange, onEmulatio
     saveSetting('emulation', $('emulation').value);
     onEmulationChange($('emulation').value);
   });
+  $('editing-keys').addEventListener('change', () => saveSetting('editingKeys', $('editing-keys').value));
   $('transferapplication').addEventListener('change', () => {
     saveSetting('transferApplication', $('transferapplication').value);
     onTransferApplicationChange($('transferapplication').value);

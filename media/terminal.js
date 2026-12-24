@@ -1,6 +1,7 @@
 import { $ } from './term/dom.js';
 import { ScreenBuffer } from './term/screenBuffer.js';
 import { createEmulation } from './term/emulation/index.js';
+import { encodeEditingKey } from './term/editingKeys.js';
 import { applyInitialSettings, wireControlListeners, getInitialPort } from './term/controlsPanel.js';
 import { initFontPicker } from './term/fontPicker.js';
 import {
@@ -310,9 +311,9 @@ function playWebviewBeep() {
         sendPastedText();
       } else if (SPECIAL_KEYS.includes(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        // Arrow/Home/End/etc - encoding is emulation-specific (VT52 vs ANSI
-        // cursor-key sequences differ); None emulation sends nothing.
-        const seq = emulation.encodeKey(e.key, e);
+        // Arrow/Home/End/etc - WordStar control keys, or the emulation's own
+        // sequences (VT52 and ANSI differ; None sends nothing).
+        const seq = encodeEditingKey($('editing-keys').value, e.key, emulation);
         if (seq) {
           sendToDevice(seq);
         }

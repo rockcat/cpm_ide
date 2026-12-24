@@ -404,6 +404,15 @@
             ],
             "description": "Fixed character grid for the CP/M terminal display. The font size is scaled to fit this many columns/rows into the available panel space."
           },
+          "cpmIde.editingKeys": {
+            "type": "string",
+            "default": "terminal",
+            "enum": [
+              "terminal",
+              "wordstar"
+            ],
+            "description": "What the arrow, Home, End, Insert, Delete and Page keys send: the selected emulation's escape sequences (terminal), or the WordStar control keys used by Turbo Pascal, WordStar and similar editors (wordstar)."
+          },
           "cpmIde.emulation": {
             "type": "string",
             "default": "Vt52",

@@ -150,7 +150,7 @@ export class SerialTerminalPanel {
 					const allowedKeys = [
 						'serialPort', 'baudRate', 'dataBits', 'stopBits', 'parity',
 						'flowControl', 'enableSerialTrace', 'forceCapitals', 'terminalSize', 'textColor',
-						'deviceType', 'autoWrite', 'emulation', 'fontFamily'
+						'deviceType', 'autoWrite', 'emulation', 'editingKeys', 'fontFamily'
 					];
 					if (allowedKeys.includes(msg.key)) {
 						await vscode.workspace.getConfiguration('cpmIde')
@@ -289,6 +289,7 @@ export class SerialTerminalPanel {
 			deviceType: settings.get<string>('deviceType') ?? 'Generic',
 			autoWrite: settings.get<boolean>('autoWrite') ?? true,
 			emulation: settings.get<string>('emulation') ?? 'Vt52',
+			editingKeys: settings.get<string>('editingKeys') ?? 'terminal',
 			fontFamily: settings.get<string>('fontFamily') ?? '',
 			transferApplication: settings.get<string>('transferApplication') ?? 'REMOTCCP.COM',
 		};
