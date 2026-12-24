@@ -10,6 +10,7 @@ CPM IDE Specification.md
 .claude/
 .vscode/
 remote/*.asm
+remote/**/*.asm
 remote/*.lst
 remote/*.rom
 remote/drivetest.*

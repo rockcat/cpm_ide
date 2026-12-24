@@ -19,6 +19,11 @@ remote/*
 !remote/fltest.asm
 !remote/slide.asm
 !remote/slidecpm.asm
+!remote/remotccp/
+!remote/xmodem/
+!remote/slide/
+!remote/slidecpm/
+!remote/slide-common/
 !remote/remotccp.com
 !remote/xmodem.com
 !remote/slidecpm.com
