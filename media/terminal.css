@@ -194,13 +194,11 @@ hr { border: none; border-top: 1px solid var(--vscode-panel-border); margin: 1px
   50%, 100% { background: transparent; }
 }
 /* Bold text. Many monospaced fonts barely change weight, so it is also
-   brightened, as real terminals did, and drawn slightly thicker (a shadow
-   doesn't alter the character width). A palette or reverse-video color is
+   brightened, as real terminals did. A palette or reverse-video color is
    set inline and takes precedence over the brightened one. */
 .term-bold {
   font-weight: bold;
   color: color-mix(in srgb, currentColor 35%, #fff);
-  text-shadow: 0.05em 0 currentColor;
 }
 body.vscode-light .term-bold { color: color-mix(in srgb, currentColor 35%, #000); }
 /* Characters written with the blink attribute. */
